@@ -113,6 +113,95 @@ def frame_has_signal(
     return mean >= min_mean or std >= min_std
 
 
+def frame_looks_corrupt(
+    frame,
+    *,
+    min_neighbor_mad: float = 42.0,
+    min_entropy: float = 7.15,
+    min_chroma_std: float = 48.0,
+) -> bool:
+    """True for rainbow/scrambled frames (wrong stride, stale buffer, bad pixfmt).
+
+    Real endoscopy FOV is spatially smooth with correlated channels. DirectShow/MSMF
+    garbage after unclean reopen is high-frequency multicolored noise — high neighbor
+    MAD, near-max luma entropy, and wild per-pixel chroma spread.
+    """
+    if frame is None:
+        return False
+    try:
+        if frame.ndim != 3 or frame.shape[-1] < 3:
+            return False
+        sample = frame[::4, ::4]
+        if sample.shape[0] < 4 or sample.shape[1] < 4:
+            return False
+        f = sample.astype(np.float32)
+        hdiff = float(np.mean(np.abs(f[:, 1:] - f[:, :-1])))
+        vdiff = float(np.mean(np.abs(f[1:, :] - f[:-1, :])))
+        neighbor_mad = (hdiff + vdiff) * 0.5
+
+        gray = (0.114 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.299 * f[:, :, 2]).astype(np.uint8)
+        hist, _ = np.histogram(gray.ravel(), bins=256, range=(0, 256))
+        total = float(hist.sum())
+        if total <= 0:
+            return False
+        probs = hist.astype(np.float64) / total
+        probs = probs[probs > 0]
+        entropy = float(-np.sum(probs * np.log2(probs)))
+
+        chroma = f.max(axis=-1) - f.min(axis=-1)
+        chroma_std = float(np.std(chroma))
+    except Exception:  # noqa: BLE001
+        return False
+
+    if neighbor_mad < min_neighbor_mad:
+        return False
+    # Extreme spatial noise + near-random luma histogram → classic OpenCV garbage.
+    if neighbor_mad >= min_neighbor_mad * 1.25 and entropy >= min_entropy * 0.97:
+        return True
+    # Slightly softer MAD but neon chroma chaos (wrong YUV→BGR interpretation).
+    return chroma_std >= min_chroma_std and entropy >= min_entropy * 0.92
+
+
+def frame_is_usable(frame) -> bool:
+    """Frame has HDMI lock-like content and is not scrambled garbage."""
+    return frame_has_signal(frame) and not frame_looks_corrupt(frame)
+
+
+def camera_index_from_device_id(device_id: Optional[str]) -> int:
+    if device_id and device_id.startswith("camera:"):
+        return int(device_id.split(":", 1)[1])
+    if device_id and device_id.isdigit():
+        return int(device_id)
+    return 0
+
+
+def rotate_backend_preference(device_id: Optional[str]) -> Optional[str]:
+    """Prefer the other Windows backend (MSMF ↔ DSHOW) after corrupt-frame recovery."""
+    index = camera_index_from_device_id(device_id)
+    backends = [(b, n) for b, n in _default_backends() if n != "Auto"]
+    if not backends:
+        _index_backends.pop(index, None)
+        return None
+    current = _index_backends.get(index)
+    if current is None:
+        # No preference yet — pin the second backend so reopen is not identical.
+        if len(backends) > 1:
+            _index_backends[index] = backends[1][0]
+            logger.info(
+                "Corrupt recover: preferring %s for camera:%s", backends[1][1], index
+            )
+            return backends[1][1]
+        return backends[0][1]
+    for i, (backend, name) in enumerate(backends):
+        if backend == current:
+            nxt_b, nxt_n = backends[(i + 1) % len(backends)]
+            _index_backends[index] = nxt_b
+            logger.info("Corrupt recover: rotated camera:%s to %s", index, nxt_n)
+            return nxt_n
+    _index_backends[index] = backends[0][0]
+    return backends[0][1]
+
+
 def _warm_read(
     cap: cv2.VideoCapture,
     tries: int = 20,
@@ -122,20 +211,56 @@ def _warm_read(
 ):
     """DirectShow capture cards often return no frame for the first reads after open.
 
-    When require_signal=True, keep reading past empty/black frames so we do not
-    "lock" onto a no-signal black field (common on session start).
+    When require_signal=True, keep reading past empty/black/corrupt frames so we do not
+    "lock" onto a no-signal black field or scrambled buffer (common on session start).
     """
     last = None
     for _ in range(tries):
         ok, frame = cap.read()
         if ok and frame is not None:
             last = frame
-            if not require_signal or frame_has_signal(frame):
+            if not require_signal:
+                return frame
+            if frame_is_usable(frame):
                 return frame
         time.sleep(delay)
     if require_signal:
         return None
     return last
+
+
+def drain_until_stable(
+    cap: cv2.VideoCapture,
+    *,
+    tries: int = 45,
+    delay: float = 0.04,
+    stable_needed: int = 3,
+    require_signal: bool = True,
+):
+    """Discard leading frames until several consecutive usable frames arrive.
+
+    Stale DirectShow/MSMF buffers after reopen often deliver a few bad frames before
+    a stable good one. Returns the last frame of the stable streak, or None.
+    """
+    streak = 0
+    last_good = None
+    for _ in range(tries):
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            streak = 0
+            time.sleep(delay)
+            continue
+        usable = frame_is_usable(frame) if require_signal else not frame_looks_corrupt(frame)
+        if not usable:
+            streak = 0
+            time.sleep(delay)
+            continue
+        streak += 1
+        last_good = frame
+        if streak >= stable_needed:
+            return frame
+        time.sleep(delay)
+    return None if require_signal else last_good
 
 
 def _probe_camera(index: int, backend: int, backend_name: str) -> Optional[CaptureDevice]:
@@ -303,11 +428,7 @@ def open_capture(
             raise RuntimeError(f"Unable to open sample video at {path}")
         return cap
 
-    index = 0
-    if device_id and device_id.startswith("camera:"):
-        index = int(device_id.split(":", 1)[1])
-    elif device_id and device_id.isdigit():
-        index = int(device_id)
+    index = camera_index_from_device_id(device_id)
 
     backends = list(_default_backends())
     preferred = _index_backends.get(index)
@@ -324,11 +445,11 @@ def open_capture(
                     release_capture(cap)
                     last_error = f"{backend_name} could not open index {index}"
                     continue
-                # Prefer a non-black frame so we don't accept an unlocked HDMI input.
-                if _warm_read(cap, tries=40, delay=0.05, require_signal=True) is None:
+                # Drain until a stable non-black, non-scrambled frame (stale buffers after reopen).
+                if drain_until_stable(cap, tries=40, delay=0.05, stable_needed=3) is None:
                     release_capture(cap)
                     last_error = (
-                        f"{backend_name} opened index {index} but produced no video signal"
+                        f"{backend_name} opened index {index} but produced no stable video signal"
                     )
                     continue
                 _index_backends[index] = backend
@@ -355,11 +476,7 @@ def open_capture_quick(
     Used for reconnect / upgrade so a hung MSMF/DirectShow read cannot stall
     the preview thread for seconds. Caller must invoke this on the acquisition thread.
     """
-    index = 0
-    if device_id and device_id.startswith("camera:"):
-        index = int(device_id.split(":", 1)[1])
-    elif device_id and device_id.isdigit():
-        index = int(device_id)
+    index = camera_index_from_device_id(device_id)
 
     backends = list(_default_backends())
     preferred = _index_backends.get(index)
@@ -379,13 +496,11 @@ def open_capture_quick(
                     continue
                 # Do not force a resolution: renegotiating format right after open can make
                 # DirectShow stop delivering frames. The pipeline resizes frames instead.
-                # Require non-black frames (~1.5s): capture cards often return black until
-                # HDMI/SDI locks; accepting black makes session-start preview stay dark
-                # until a later reopen (e.g. leave page → idle-stop → return).
-                if _warm_read(cap, tries=30, delay=0.05, require_signal=True) is None:
+                # Drain past black/OSD/scrambled leading frames until HDMI lock looks stable.
+                if drain_until_stable(cap, tries=36, delay=0.04, stable_needed=3) is None:
                     release_capture(cap)
                     last_error = (
-                        f"{backend_name} opened index {index} but produced no video signal"
+                        f"{backend_name} opened index {index} but produced no stable video signal"
                     )
                     continue
                 _index_backends[index] = backend
