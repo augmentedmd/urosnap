@@ -90,9 +90,10 @@ Recovery checklist:
 3. Confirm the capture stick’s HDMI-in LED (if any) and that Windows Camera / Device Manager still lists the UVC device.
 4. In OpenSnap → New Session, pick the USB capture device (not “Synthetic pattern”). Wrong index after replug is common — refresh devices / reselect by name.
 5. In OpenSnap tap **Retry camera** (New Session or Active Recording) before unplugging USB — software reopen often recovers after unclean EXE exit.
-6. Unplug the capture stick USB for 5 seconds, replug into a USB 3 port directly on the PC (avoid unpowered hubs), then start a new session — **hardware-only last resort** when Windows lost the UVC device.
-7. If the source uses HDCP-only output, use a non-HDCP / specialty output or an approved splitter — many UVC sticks will stay on “No signal” under HDCP.
-8. Distinguish QRs: Recording page “iPhone remote” QR pairs the phone for **buttons only**; the preview OSD QR is the dongle saying HDMI is unlocked.
+6. If LivePreview shows **multicolored scrambled / rainbow static**, OpenSnap will auto-release and reopen the capture device (and may switch DirectShow ↔ Media Foundation). Tap **Retry camera** if it does not clear within a couple of seconds; a full app restart should not be required.
+7. Unplug the capture stick USB for 5 seconds, replug into a USB 3 port directly on the PC (avoid unpowered hubs), then start a new session — **hardware-only last resort** when Windows lost the UVC device.
+8. If the source uses HDCP-only output, use a non-HDCP / specialty output or an approved splitter — many UVC sticks will stay on “No signal” under HDCP.
+9. Distinguish QRs: Recording page “iPhone remote” QR pairs the phone for **buttons only**; the preview OSD QR is the dongle saying HDMI is unlocked.
 
 ## iPhone remote networking
 
