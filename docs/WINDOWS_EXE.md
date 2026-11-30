@@ -7,7 +7,11 @@ Physicians should not need Git, Python, or Cloudflare. The desktop package is a 
 3. Double-click **`OpenSnap.exe`**
 4. The default browser opens to `http://127.0.0.1:8000` with the full UI + local recorder
 
-If the browser shows JSON saying **Frontend not built yet**, port 8000 is usually already taken by an old `uvicorn`/source install without the UI. Quit that process in Task Manager, then start `OpenSnap.exe` again.
+If port 8000 is held by a **previous OpenSnap / leftover uvicorn** (common after Task Manager End task, crash, or closing without **Quit OpenSnap**), the next `OpenSnap.exe` launch tries to reclaim that listener automatically. You should rarely need Task Manager.
+
+If something **else** owns port 8000, OpenSnap shows a dialog naming that program and does not kill it — close that program or run `OpenSnap.exe --port 8001`.
+
+**Quit OpenSnap** in the browser is still the preferred clean exit (releases the camera immediately). Unclean closes are treated as a first-class case: exit handlers release capture when Windows allows, and the next cold start recovers leftovers.
 
 All video, snapshots, patient data, and PDFs stay on that Windows PC under:
 
@@ -26,12 +30,14 @@ Optional: you may also bookmark the Cloudflare-hosted **UI shell** while still r
 
 Download + double-click is primary. If the packaged EXE registers `opensnap://` (or IT runs a register script), the Cloudflare UI can optionally offer **Try opensnap:// start**. Ignore that control if the browser has no handler — re-download and run the EXE instead.
 
-### If the app says “Synthetic pattern”
+### If the app says “Synthetic pattern” / camera not found
 
-1. Confirm the HDMI-to-USB device (or webcam) appears under **Device Manager → Cameras**.
-2. **Windows Settings → Privacy & security → Camera** → enable camera access and **Let desktop apps access your camera**.
-3. Close Zoom / Teams / OBS / other apps that may lock the device.
-4. Fully quit `OpenSnap.exe`, start it again, open **New Session** — you should see `Capture device 0 (DirectShow)` (or similar) and it should be selected automatically.
+1. On **New Session** or **Active Recording**, tap **Retry camera** — OpenSnap releases and reopens the DirectShow/MSMF handle without unplugging USB.
+2. Confirm the HDMI-to-USB device (or webcam) appears under **Device Manager → Cameras**.
+3. **Windows Settings → Privacy & security → Camera** → enable camera access and **Let desktop apps access your camera**.
+4. Close Zoom / Teams / OBS / other apps that may lock the device.
+5. Fully quit via **Quit OpenSnap**, start again, open **New Session** — you should see `Capture device 0 (DirectShow)` (or similar) and it should be selected automatically.
+6. **Hardware-only:** if HDMI into the stick is unlocked (dongle “No signal” OSD), reseat HDMI / power the tower. USB unplug/replug is a last resort when Windows itself lost the UVC device.
 
 ## iPhone remote
 

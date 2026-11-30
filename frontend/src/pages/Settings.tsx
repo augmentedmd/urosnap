@@ -34,7 +34,7 @@ const empty: SettingsType = {
 export function SettingsPage() {
   const qc = useQueryClient()
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
-  const devices = useQuery({ queryKey: ['devices'], queryFn: api.devices })
+  const devices = useQuery({ queryKey: ['devices'], queryFn: () => api.devices() })
   const procedures = useQuery({ queryKey: ['procedures'], queryFn: api.procedureTypes })
   const [form, setForm] = useState<SettingsType>(empty)
   const [serviceUrlInput, setServiceUrlInput] = useState('')

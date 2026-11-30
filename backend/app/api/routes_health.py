@@ -60,12 +60,23 @@ def health(db: Session = Depends(get_db)) -> HealthOut:
 
 @router.post("/api/system/shutdown", dependencies=[Depends(require_desktop_auth)])
 def shutdown(request: Request) -> dict:
-    """Quit the desktop app. The EXE has no console window, so this is how users close it."""
+    """Quit the desktop app. Releases capture before stopping the HTTP server.
+
+    Prefer this path when possible; unclean Task Manager kills are recovered on
+    the next cold start via port reclaim + camera retry.
+    """
     pipeline = get_video_pipeline()
     if pipeline.recording_metrics().get("state") == "recording":
         raise HTTPException(status_code=409, detail="Stop the recording before quitting OpenSnap.")
     server = getattr(request.app.state, "uvicorn_server", None)
     if server is None:
         raise HTTPException(status_code=501, detail="Quit is only available in the desktop app.")
+    # Release DirectShow/MSMF before uvicorn teardown so the next launch is clean.
+    try:
+        pipeline.shutdown()
+    except Exception:  # noqa: BLE001
+        pass
     server.should_exit = True
+    if hasattr(server, "force_exit"):
+        server.force_exit = True
     return {"shutting_down": True}

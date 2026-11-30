@@ -16,9 +16,11 @@ from app.schemas.api import CaptureStatus
 from app.services.video.devices import (
     frame_has_signal,
     frame_is_uniform_black,
+    invalidate_device_cache,
     open_capture,
     open_capture_quick,
     parse_resolution,
+    release_capture,
 )
 
 # After the camera is open, keep retrying if frames stay unlocked this long (no HDMI lock).
@@ -304,6 +306,36 @@ class VideoPipeline:
             self._thread.join(timeout=5)
         with self._lock:
             self._thread = None
+            self._latest_jpeg = None
+            self._latest_frame = None
+            self._state.connected = False
+        # Next process start should re-probe USB devices after we released handles.
+        invalidate_device_cache()
+
+    def force_reconnect(self) -> dict:
+        """Release the live capture handle and reopen — UI 'Retry camera' path.
+
+        Safe while a session is open; does not stop an in-progress recording writer,
+        but restarts the acquisition thread so DirectShow/MSMF is torn down and
+        re-opened (covers 'camera not found until unplug' after unclean exits).
+        """
+        invalidate_device_cache()
+        with self._lock:
+            self._last_preview_interest_mono = time.monotonic()
+            self._state.warning = "Reconnecting capture device…"
+            self._state.error = None
+            was_alive = self._thread is not None and self._thread.is_alive()
+            if was_alive:
+                self._restart_acquisition_unlocked()
+            else:
+                self._start_acquisition_unlocked()
+            metrics = {
+                "reconnecting": True,
+                "source_type": self._config.source_type,
+                "device_id": self._config.device_id,
+                "warning": self._state.warning,
+            }
+        return metrics
 
     def reset_session_counters(self) -> None:
         with self._lock:
@@ -460,19 +492,16 @@ class VideoPipeline:
                 if frame is None:
                     # Immediate synthetic fallback — NEVER call open_capture() here.
                     if source_type == "camera":
-                        if cap is not None:
-                            try:
-                                cap.release()
-                            except Exception:  # noqa: BLE001
-                                pass
-                            cap = None
+                        release_capture(cap)
+                        cap = None
                         source_type = "synthetic"
                         camera_black_since = None
                         next_camera_retry = time.monotonic() + 1.5
                         with self._lock:
                             self._state.connected = True
                             self._state.warning = (
-                                "Camera disconnected; using synthetic until it returns"
+                                "Camera disconnected; using synthetic until it returns. "
+                                "Tap Retry camera if it does not come back."
                             )
                         frame = self._read_frame(None, "synthetic", width, height)
                     else:
@@ -492,12 +521,8 @@ class VideoPipeline:
                         camera_black_since = time.monotonic()
                     retry_after = CAMERA_BLACK_RETRY_SEC if blank else CAMERA_OSD_RETRY_SEC
                     if time.monotonic() - camera_black_since >= retry_after:
-                        if cap is not None:
-                            try:
-                                cap.release()
-                            except Exception:  # noqa: BLE001
-                                pass
-                            cap = None
+                        release_capture(cap)
+                        cap = None
                         source_type = "synthetic"
                         camera_black_since = None
                         next_camera_retry = time.monotonic() + 0.5
@@ -600,11 +625,7 @@ class VideoPipeline:
                         candidate = open_capture_quick(device_id, resolution)
                         probe = self._read_frame(candidate, "camera", width, height)
                         if probe is not None and frame_has_signal(probe):
-                            if cap is not None:
-                                try:
-                                    cap.release()
-                                except Exception:  # noqa: BLE001
-                                    pass
+                            release_capture(cap)
                             cap = candidate
                             source_type = "camera"
                             camera_black_since = None
@@ -621,25 +642,22 @@ class VideoPipeline:
                                     self._preview_condition.notify_all()
                         elif probe is not None:
                             # Opened but still unlocked (black / capture OSD) — release and retry.
-                            try:
-                                candidate.release()
-                            except Exception:  # noqa: BLE001
-                                pass
+                            release_capture(candidate)
                             next_camera_retry = time.monotonic() + 0.75
                             with self._lock:
                                 self._state.warning = _NO_HDMI_WARNING
                         else:
-                            try:
-                                candidate.release()
-                            except Exception:  # noqa: BLE001
-                                pass
+                            release_capture(candidate)
                             with self._lock:
                                 self._state.warning = (
-                                    "Camera not ready yet; showing synthetic until it opens"
+                                    "Camera not ready yet; showing synthetic until it opens. "
+                                    "Tap Retry camera if this persists."
                                 )
                     except Exception as exc:  # noqa: BLE001
                         with self._lock:
-                            self._state.warning = f"Waiting for camera ({exc})"
+                            self._state.warning = (
+                                f"Waiting for camera ({exc}). Tap Retry camera if needed."
+                            )
                 elif (
                     frames_published >= 1
                     and wanted_source == "file"
@@ -668,11 +686,8 @@ class VideoPipeline:
                         # start instead of flashing an old black/synthetic JPEG.
                         self._latest_jpeg = None
                         self._latest_frame = None
-            if cap is not None:
-                try:
-                    cap.release()
-                except Exception:  # noqa: BLE001
-                    pass
+            release_capture(cap)
+            cap = None
 
     def _read_frame(
         self,

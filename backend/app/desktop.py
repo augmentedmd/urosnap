@@ -2,31 +2,46 @@
 
 Starts the local recording service and opens the UI in the default browser.
 No Cloudflare, no git clone, no manual uvicorn for end users.
+
+Clinic reliability:
+- Reclaims port 8000 when a leftover OpenSnap/ours process still holds it.
+- Registers atexit / signal / Windows end-session handlers so unclean closes
+  (Task Manager End task, logoff, kill) still release capture when the OS
+  allows clean teardown; next cold start recovers leftovers via reclaim.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
+import atexit
 import logging
-import socket
+import signal
 import sys
 import threading
 import time
 import urllib.request
 import webbrowser
+from typing import Optional
 
 import uvicorn
 
 from app.config import get_settings
 from app.main import app
+from app.services.port_reclaim import (
+    opensnap_health,
+    port_is_open,
+    reclaim_our_listener,
+)
+
 logger = logging.getLogger("opensnap.desktop")
+
+_cleanup_lock = threading.Lock()
+_cleanup_done = False
+_active_server: Optional[uvicorn.Server] = None
 
 
 def _port_open(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.25)
-        return sock.connect_ex((host, port)) == 0
+    return port_is_open(host, port)
 
 
 def _wait_then_open(url: str, host: str, port: int, timeout: float = 30.0) -> None:
@@ -54,11 +69,10 @@ def _redirect_output_if_windowed(log_dir) -> None:
 
 def _running_opensnap(port: int) -> bool:
     """True when another OpenSnap is already serving this port (e.g. the EXE was double-clicked twice)."""
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.5) as res:
-            return json.load(res).get("service") == get_settings().app_name
-    except Exception:
+    health = opensnap_health(port)
+    if not health:
         return False
+    return health.get("service") == get_settings().app_name
 
 
 def _ui_is_served(port: int) -> bool:
@@ -77,7 +91,217 @@ def _ui_is_served(port: int) -> bool:
         return False
 
 
+def _cleanup_runtime(reason: str = "exit") -> None:
+    """Best-effort release of capture + HTTP server on any exit path.
+
+    Hard TerminateProcess (Task Manager → End task) may skip this; cold-start
+    reclaim covers that case. Prefer this path whenever the OS delivers a
+    close/logoff/ctrl signal.
+    """
+    global _cleanup_done, _active_server
+    with _cleanup_lock:
+        if _cleanup_done:
+            return
+        _cleanup_done = True
+    logger.info("Desktop cleanup starting (%s)", reason)
+    try:
+        from app.services.video.pipeline import get_video_pipeline
+
+        get_video_pipeline().shutdown()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Pipeline shutdown during cleanup failed: %s", exc)
+    server = _active_server
+    if server is not None:
+        try:
+            server.should_exit = True
+            # Force the serve loop to notice even if stuck in accept.
+            server.force_exit = True
+        except Exception:  # noqa: BLE001
+            pass
+    logger.info("Desktop cleanup finished (%s)", reason)
+
+
+def _install_exit_handlers() -> None:
+    atexit.register(_cleanup_runtime, "atexit")
+
+    def _signal_handler(signum, _frame) -> None:
+        _cleanup_runtime(f"signal:{signum}")
+        # Ask uvicorn to stop; fall back to exit if no server yet.
+        server = _active_server
+        if server is not None:
+            server.should_exit = True
+            server.force_exit = True
+        else:
+            raise SystemExit(0)
+
+    for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _signal_handler)
+        except Exception:  # noqa: BLE001
+            pass
+
+    if sys.platform == "win32":
+        _install_windows_close_handlers()
+
+
+def _install_windows_close_handlers() -> None:
+    """Catch console ctrl + logoff/shutdown so capture is released without browser Quit.
+
+    The packaged EXE is windowless (``console=False``). Task Manager ``End task``
+    often uses TerminateProcess, which skips Python atexit — cold-start reclaim
+    covers that. When Windows delivers CTRL_CLOSE / logoff / shutdown, this
+    handler still runs and releases DirectShow/MSMF before the process dies.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        HandlerRoutine = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+        @HandlerRoutine
+        def _ctrl_handler(ctrl_type: int) -> bool:
+            # 0 CTRL_C, 1 CTRL_BREAK, 2 CTRL_CLOSE, 5 CTRL_LOGOFF, 6 CTRL_SHUTDOWN
+            _cleanup_runtime(f"win-ctrl:{ctrl_type}")
+            server = _active_server
+            if server is not None:
+                server.should_exit = True
+                server.force_exit = True
+            # True = we handled it (avoids abrupt abort before cleanup returns).
+            return True
+
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(_ctrl_handler, True)
+        # Keep a reference so the callback is not GC'd.
+        _install_windows_close_handlers._ctrl_handler = _ctrl_handler  # type: ignore[attr-defined]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("SetConsoleCtrlHandler unavailable: %s", exc)
+
+    # Hidden top-level window so End task / session end can deliver WM_CLOSE
+    # instead of only TerminateProcess. Not shown in the taskbar.
+    def _message_pump() -> None:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+
+            class WNDCLASSW(ctypes.Structure):
+                _fields_ = [
+                    ("style", wintypes.UINT),
+                    ("lpfnWndProc", ctypes.c_void_p),
+                    ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", wintypes.HINSTANCE),
+                    ("hIcon", wintypes.HICON),
+                    ("hCursor", wintypes.HANDLE),
+                    ("hbrBackground", wintypes.HBRUSH),
+                    ("lpszMenuName", wintypes.LPCWSTR),
+                    ("lpszClassName", wintypes.LPCWSTR),
+                ]
+
+            WNDPROC = ctypes.WINFUNCTYPE(
+                ctypes.c_long, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+            )
+            WM_CLOSE = 0x0010
+            WM_DESTROY = 0x0002
+            WM_QUERYENDSESSION = 0x0011
+            WM_ENDSESSION = 0x0016
+            WS_EX_TOOLWINDOW = 0x00000080
+            SW_HIDE = 0
+
+            @WNDPROC
+            def _wndproc(hwnd, msg, wparam, lparam):
+                if msg in (WM_CLOSE, WM_QUERYENDSESSION, WM_ENDSESSION):
+                    _cleanup_runtime(f"win-msg:{msg}")
+                    server = _active_server
+                    if server is not None:
+                        server.should_exit = True
+                        server.force_exit = True
+                    if msg == WM_CLOSE:
+                        user32.DestroyWindow(hwnd)
+                    if msg == WM_QUERYENDSESSION:
+                        return 1
+                    return 0
+                if msg == WM_DESTROY:
+                    user32.PostQuitMessage(0)
+                    return 0
+                return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+            hinstance = kernel32.GetModuleHandleW(None)
+            class_name = "OpenSnapHiddenCloseSink"
+            wc = WNDCLASSW()
+            wc.style = 0
+            wc.lpfnWndProc = ctypes.cast(_wndproc, ctypes.c_void_p)
+            wc.cbClsExtra = 0
+            wc.cbWndExtra = 0
+            wc.hInstance = hinstance
+            wc.hIcon = None
+            wc.hCursor = None
+            wc.hbrBackground = None
+            wc.lpszMenuName = None
+            wc.lpszClassName = class_name
+            if not user32.RegisterClassW(ctypes.byref(wc)):
+                # Class may already exist from a prior thread in tests — try create anyway.
+                pass
+            hwnd = user32.CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class_name,
+                "OpenSnap",
+                0,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                hinstance,
+                None,
+            )
+            if not hwnd:
+                return
+            user32.ShowWindow(hwnd, SW_HIDE)
+            _message_pump._keep = (_wndproc, hwnd)  # type: ignore[attr-defined]
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Windows close sink unavailable: %s", exc)
+
+    threading.Thread(target=_message_pump, name="opensnap-win-close", daemon=True).start()
+
+
+def _ensure_port_available(port: int) -> None:
+    """Reclaim our stale listener if needed; raise with a clear message for foreign owners."""
+    settings = get_settings()
+
+    if not port_is_open("127.0.0.1", port):
+        return
+
+    # Healthy twin is handled by run() before this is called.
+    if _running_opensnap(port) and not _ui_is_served(port):
+        logger.warning("OpenSnap API without UI on port %s; reclaiming", port)
+
+    result = reclaim_our_listener(
+        port,
+        desktop_token=settings.desktop_api_token,
+        service_name=settings.app_name,
+    )
+    if result.reclaimed:
+        logger.info("%s", result.message)
+        return
+
+    logger.error("%s", result.message.replace("\n\n", " "))
+    _show_error(result.message)
+    raise OSError(result.message)
+
+
 def run(host: str | None = None, port: int | None = None, open_browser: bool = True) -> None:
+    global _active_server, _cleanup_done
+
     from app.paths import frontend_dist_dir
 
     settings = get_settings()
@@ -92,20 +316,16 @@ def run(host: str | None = None, port: int | None = None, open_browser: bool = T
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    if _running_opensnap(port):
-        if _ui_is_served(port):
-            logger.info("OpenSnap is already running on %s; opening it", url)
-            if open_browser:
-                webbrowser.open(url)
-            return
-        message = (
-            f"Port {port} already has OpenSnap API without the UI "
-            f"(often a leftover `uvicorn` from a source install).\n\n"
-            "Quit that process in Task Manager, then start OpenSnap.exe again."
-        )
-        logger.error(message.replace("\n\n", " "))
-        _show_error(message)
-        raise OSError(message)
+    _cleanup_done = False
+    _install_exit_handlers()
+
+    if _running_opensnap(port) and _ui_is_served(port):
+        logger.info("OpenSnap is already running on %s; opening it", url)
+        if open_browser:
+            webbrowser.open(url)
+        return
+
+    _ensure_port_available(port)
 
     ui_dir = frontend_dist_dir()
     index = ui_dir / "index.html"
@@ -130,15 +350,29 @@ def run(host: str | None = None, port: int | None = None, open_browser: bool = T
             daemon=True,
         ).start()
 
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
+    config = uvicorn.Config(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=8)
+    server = uvicorn.Server(config)
+    _active_server = server
     app.state.uvicorn_server = server
     try:
         server.run()
     except SystemExit:
         # uvicorn calls sys.exit(1) when it cannot bind instead of raising.
         if not server.started:
-            raise OSError(f"Port {port} is already in use by another program.") from None
+            # Last-chance reclaim if something grabbed the port during startup.
+            try:
+                _ensure_port_available(port)
+                server.run()
+            except Exception:
+                raise OSError(
+                    f"Port {port} is already in use. If a previous OpenSnap did not exit, "
+                    "start OpenSnap.exe again — it will try to reclaim the port automatically."
+                ) from None
+            return
         raise
+    finally:
+        _cleanup_runtime("server-exit")
+        _active_server = None
 
 
 def _show_error(message: str) -> None:
@@ -172,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run(host=host, port=args.port, open_browser=not args.no_browser)
     except KeyboardInterrupt:
+        _cleanup_runtime("keyboard-interrupt")
         return 0
     except OSError as exc:
         logger.error("Failed to start OpenSnap: %s", exc)

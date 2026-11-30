@@ -175,6 +175,25 @@ def _probe_camera(index: int, backend: int, backend_name: str) -> Optional[Captu
     return None
 
 
+def invalidate_device_cache() -> None:
+    """Drop the probe cache so the next list/open re-enumerates USB capture devices."""
+    global _device_cache, _device_cache_at
+    _device_cache = None
+    _device_cache_at = 0.0
+
+
+def release_capture(cap: Optional[cv2.VideoCapture]) -> None:
+    """Release a DirectShow/MSMF handle; never raise to the caller."""
+    if cap is None:
+        return
+    try:
+        cap.release()
+    except Exception:  # noqa: BLE001
+        pass
+    # Brief pause so Windows finishes tearing down the filter graph before reopen.
+    time.sleep(0.15)
+
+
 def list_capture_devices(max_index: int = 8, *, force: bool = False) -> list[CaptureDevice]:
     """Enumerate synthetic/file sources and real OpenCV capture devices."""
     global _device_cache, _device_cache_at, _last_cameras
@@ -297,16 +316,17 @@ def open_capture(
         backends = [(preferred, preferred_name)] + [(b, n) for b, n in backends if b != preferred]
 
     last_error = "unknown"
-    for attempt in range(2):
+    # Extra attempts help after unclean EXE exit / USB re-enumeration without unplug.
+    for attempt in range(3):
         for backend, backend_name in backends:
             for cap in _open_attempts(index, backend):
                 if not cap.isOpened():
-                    cap.release()
+                    release_capture(cap)
                     last_error = f"{backend_name} could not open index {index}"
                     continue
                 # Prefer a non-black frame so we don't accept an unlocked HDMI input.
                 if _warm_read(cap, tries=40, delay=0.05, require_signal=True) is None:
-                    cap.release()
+                    release_capture(cap)
                     last_error = (
                         f"{backend_name} opened index {index} but produced no video signal"
                     )
@@ -316,12 +336,13 @@ def open_capture(
                     "Opened camera:%s with %s (attempt %s)", index, backend_name, attempt + 1
                 )
                 return cap
-        time.sleep(0.35 * (attempt + 1))
+        time.sleep(0.45 * (attempt + 1))
 
     raise RuntimeError(
         f"Unable to open camera index {index} ({last_error}). "
         "On Windows: Settings → Privacy & security → Camera → allow desktop apps, "
-        "confirm the USB capture device in Device Manager, and close other apps using it."
+        "confirm the USB capture device in Device Manager, close other apps using it, "
+        "or tap Retry camera in the recording screen."
     )
 
 
@@ -349,24 +370,31 @@ def open_capture_quick(
     backends = [(b, n) for b, n in backends if n != "Auto"] or backends
 
     last_error = "unknown"
-    for backend, backend_name in backends:
-        for cap in _open_attempts(index, backend):
-            if not cap.isOpened():
-                cap.release()
-                last_error = f"{backend_name} could not open index {index}"
-                continue
-            # Do not force a resolution: renegotiating format right after open can make
-            # DirectShow stop delivering frames. The pipeline resizes frames instead.
-            # Require non-black frames (~1.5s): capture cards often return black until
-            # HDMI/SDI locks; accepting black makes session-start preview stay dark
-            # until a later reopen (e.g. leave page → idle-stop → return).
-            if _warm_read(cap, tries=30, delay=0.05, require_signal=True) is None:
-                cap.release()
-                last_error = (
-                    f"{backend_name} opened index {index} but produced no video signal"
+    for attempt in range(2):
+        for backend, backend_name in backends:
+            for cap in _open_attempts(index, backend):
+                if not cap.isOpened():
+                    release_capture(cap)
+                    last_error = f"{backend_name} could not open index {index}"
+                    continue
+                # Do not force a resolution: renegotiating format right after open can make
+                # DirectShow stop delivering frames. The pipeline resizes frames instead.
+                # Require non-black frames (~1.5s): capture cards often return black until
+                # HDMI/SDI locks; accepting black makes session-start preview stay dark
+                # until a later reopen (e.g. leave page → idle-stop → return).
+                if _warm_read(cap, tries=30, delay=0.05, require_signal=True) is None:
+                    release_capture(cap)
+                    last_error = (
+                        f"{backend_name} opened index {index} but produced no video signal"
+                    )
+                    continue
+                _index_backends[index] = backend
+                logger.info(
+                    "Quick-opened camera:%s with %s (attempt %s)",
+                    index,
+                    backend_name,
+                    attempt + 1,
                 )
-                continue
-            _index_backends[index] = backend
-            logger.info("Quick-opened camera:%s with %s", index, backend_name)
-            return cap
+                return cap
+        time.sleep(0.3 * (attempt + 1))
     raise RuntimeError(last_error)
