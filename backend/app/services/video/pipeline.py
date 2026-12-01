@@ -29,10 +29,11 @@ from app.services.video.devices import (
 CAMERA_BLACK_RETRY_SEC = 2.0
 # Capture-card "No signal" OSDs are informative — reopen less often so we do not thrash EDID.
 CAMERA_OSD_RETRY_SEC = 8.0
-# Consecutive scrambled/rainbow frames before release + reopen (wrong pixfmt / stale buffer).
-CAMERA_CORRUPT_BAD_FRAMES = 4
+# Consecutive scrambled/flood frames before release + reopen (wrong pixfmt / stale buffer).
+# Keep low — clinic solid-red floods should recover within ~1–2 preview frames.
+CAMERA_CORRUPT_BAD_FRAMES = 2
 # Brief settle after releasing a corrupt handle before the next open attempt.
-CAMERA_CORRUPT_REOPEN_DELAY_SEC = 0.35
+CAMERA_CORRUPT_REOPEN_DELAY_SEC = 0.2
 
 _NO_HDMI_WARNING = (
     "Capture card has no HDMI signal (dongle OSD / black field). "
@@ -41,8 +42,8 @@ _NO_HDMI_WARNING = (
 )
 
 _CORRUPT_WARNING = (
-    "Live preview looked scrambled; reconnecting the capture device automatically. "
-    "Tap Retry camera if colors stay wrong."
+    "Preview colors look wrong (scrambled / solid flood); reconnecting capture now. "
+    "Tap Retry camera if it does not clear — no need to quit OpenSnap."
 )
 
 
@@ -329,11 +330,20 @@ class VideoPipeline:
         Safe while a session is open; does not stop an in-progress recording writer,
         but restarts the acquisition thread so DirectShow/MSMF is torn down and
         re-opened (covers 'camera not found until unplug' after unclean exits).
+        Flips MSMF ↔ DSHOW preference so Retry clears solid-flood / scrambled previews
+        that stick on the same backend without a full app restart.
         """
         invalidate_device_cache()
+        backend = rotate_backend_preference(self._config.device_id)
         with self._lock:
             self._last_preview_interest_mono = time.monotonic()
-            self._state.warning = "Reconnecting capture device…"
+            # Drop the bad JPEG immediately so LivePreview stops painting red/magenta.
+            self._latest_jpeg = None
+            self._latest_frame = None
+            self._state.warning = (
+                f"Reconnecting capture device"
+                f"{f' via {backend}' if backend else ''}…"
+            )
             self._state.error = None
             was_alive = self._thread is not None and self._thread.is_alive()
             if was_alive:
@@ -345,6 +355,7 @@ class VideoPipeline:
                 "source_type": self._config.source_type,
                 "device_id": self._config.device_id,
                 "warning": self._state.warning,
+                "backend": backend,
             }
         return metrics
 
@@ -529,7 +540,7 @@ class VideoPipeline:
                 # pure black with synthetic; reopen after a streak.
                 camera_frame_ok = False
                 if source_type == "camera" and frame is not None and frame_looks_corrupt(frame):
-                    # Rainbow / scrambled buffer — do not paint it; recover after a short streak.
+                    # Rainbow / solid-flood / banded buffer — never paint it; reopen fast.
                     corrupt_streak += 1
                     camera_black_since = None
                     with self._lock:
@@ -539,6 +550,9 @@ class VideoPipeline:
                             if self._latest_frame is None
                             else self._latest_frame.copy()
                         )
+                    # Prefer synthetic over a prior corrupt "good" frame that slipped through.
+                    if hold is not None and frame_looks_corrupt(hold):
+                        hold = None
                     if corrupt_streak >= CAMERA_CORRUPT_BAD_FRAMES:
                         release_capture(cap)
                         cap = None
@@ -546,12 +560,15 @@ class VideoPipeline:
                         corrupt_streak = 0
                         rotate_backend_preference(device_id)
                         time.sleep(CAMERA_CORRUPT_REOPEN_DELAY_SEC)
-                        next_camera_retry = time.monotonic() + 0.2
+                        next_camera_retry = time.monotonic() + 0.05
                         with self._lock:
                             self._state.connected = True
                             self._state.warning = _CORRUPT_WARNING
+                            # Clear stale JPEG so the UI does not keep flashing red.
+                            self._latest_jpeg = None
+                            self._latest_frame = None
                         frame = self._read_frame(None, "synthetic", width, height)
-                    elif hold is not None and not frame_looks_corrupt(hold):
+                    elif hold is not None:
                         frame = hold
                     else:
                         frame = self._read_frame(None, "synthetic", width, height)

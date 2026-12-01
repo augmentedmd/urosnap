@@ -34,16 +34,23 @@ def test_reconnect_endpoint_restarts_acquisition(client, monkeypatch):
 
 
 def test_force_reconnect_on_pipeline(tmp_path, monkeypatch):
+    from app.services.video import pipeline as pipeline_mod
     from app.services.video.pipeline import PipelineConfig, VideoPipeline
 
     pipeline = VideoPipeline()
     restarted: list[str] = []
+    rotates: list[str] = []
 
     def fake_restart():
         restarted.append("restart")
 
     monkeypatch.setattr(pipeline, "_restart_acquisition_unlocked", fake_restart)
     monkeypatch.setattr(pipeline, "_start_acquisition_unlocked", lambda: restarted.append("start"))
+    monkeypatch.setattr(
+        pipeline_mod,
+        "rotate_backend_preference",
+        lambda device_id: rotates.append(str(device_id)) or "DirectShow",
+    )
 
     # Simulate a live thread so force_reconnect uses restart.
     class Alive:
@@ -63,9 +70,13 @@ def test_force_reconnect_on_pipeline(tmp_path, monkeypatch):
         snapshots_dir=tmp_path / "s",
         thumbnails_dir=tmp_path / "t",
     )
+    pipeline._latest_jpeg = b"bad"
     out = pipeline.force_reconnect()
     assert out["reconnecting"] is True
+    assert out.get("backend") == "DirectShow"
     assert restarted == ["restart"]
+    assert rotates == ["camera:0"]
+    assert pipeline._latest_jpeg is None
     pipeline.shutdown()
 
 

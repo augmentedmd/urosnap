@@ -119,12 +119,20 @@ def frame_looks_corrupt(
     min_neighbor_mad: float = 42.0,
     min_entropy: float = 7.15,
     min_chroma_std: float = 48.0,
+    # Near-solid / banded DirectShow garbage (clinic screenshot: vivid red + magenta bands).
+    max_flat_std: float = 28.0,
+    min_channel_dominance: float = 0.68,
+    min_dominant_mean: float = 110.0,
+    min_channel_gap: float = 80.0,
+    min_band_row_mad: float = 6.0,
+    max_band_col_mad: float = 4.0,
 ) -> bool:
-    """True for rainbow/scrambled frames (wrong stride, stale buffer, bad pixfmt).
+    """True for scrambled / flood / banded frames (wrong stride, stale buffer, bad pixfmt).
 
-    Real endoscopy FOV is spatially smooth with correlated channels. DirectShow/MSMF
-    garbage after unclean reopen is high-frequency multicolored noise — high neighbor
-    MAD, near-max luma entropy, and wild per-pixel chroma spread.
+    Covers two clinic failure modes:
+    1) High-frequency multicolored noise (classic OpenCV garbage).
+    2) Near-solid vivid floods (esp. red/magenta) with optional horizontal bands —
+       these look "valid" to signal checks (mean/std pass) but are not endoscopy.
     """
     if frame is None:
         return False
@@ -150,15 +158,63 @@ def frame_looks_corrupt(
 
         chroma = f.max(axis=-1) - f.min(axis=-1)
         chroma_std = float(np.std(chroma))
+        chroma_mean = float(np.mean(chroma))
+
+        # Per-channel means (OpenCV BGR).
+        ch_means = f.reshape(-1, 3).mean(axis=0)
+        ch_sum = float(ch_means.sum()) + 1e-6
+        dominant = float(ch_means.max())
+        weakest = float(ch_means.min())
+        dominance = dominant / ch_sum
+        # Spatial flatness must ignore cross-channel gaps (solid red has high np.std(BGR)).
+        luma_std = float(np.std(gray.astype(np.float32)))
+        channel_spatial_std = float(
+            np.mean([float(np.std(f[:, :, c])) for c in range(3)])
+        )
+        flat = min(luma_std, channel_spatial_std)
+
+        # Horizontal banding: use full-frame row means (subsample can miss thin bands).
+        full = frame[::2, ::2].astype(np.float32)
+        full_gray = 0.114 * full[:, :, 0] + 0.587 * full[:, :, 1] + 0.299 * full[:, :, 2]
+        row_luma = full_gray.mean(axis=1)
+        col_luma = full_gray.mean(axis=0)
+        row_mad = float(np.mean(np.abs(np.diff(row_luma)))) if row_luma.size > 1 else 0.0
+        col_mad = float(np.mean(np.abs(np.diff(col_luma)))) if col_luma.size > 1 else 0.0
     except Exception:  # noqa: BLE001
         return False
 
+    # --- Near-solid / extreme channel flood (missed by #34 high-frequency checks) ---
+    # Endoscopy FOV is never a near-uniform neon red/magenta/green/blue field.
+    if flat <= max_flat_std and dominant >= min_dominant_mean:
+        if dominance >= min_channel_dominance and (dominant - weakest) >= min_channel_gap:
+            return True
+        # Saturated red/magenta flood: R high, G suppressed (BGR indices 2 / 1).
+        # Clinic screenshot was ~R 210 / G 35 with optional magenta bands — not pink tissue.
+        _b_m, g_m, r_m = float(ch_means[0]), float(ch_means[1]), float(ch_means[2])
+        if (
+            flat <= max_flat_std * 1.25
+            and r_m >= 175.0
+            and g_m <= 55.0
+            and (r_m - g_m) >= 100.0
+            and chroma_mean >= 50.0
+        ):
+            return True
+
+    # Magenta/pink horizontal bands on a flat field (common wrong-pixfmt / stride garbage).
+    if (
+        row_mad >= min_band_row_mad
+        and col_mad <= max_band_col_mad
+        and chroma_mean >= 35.0
+        and dominant >= 100.0
+        and flat <= max_flat_std * 2.0
+    ):
+        return True
+
+    # --- High-frequency rainbow static (#34 path) ---
     if neighbor_mad < min_neighbor_mad:
         return False
-    # Extreme spatial noise + near-random luma histogram → classic OpenCV garbage.
     if neighbor_mad >= min_neighbor_mad * 1.25 and entropy >= min_entropy * 0.97:
         return True
-    # Slightly softer MAD but neon chroma chaos (wrong YUV→BGR interpretation).
     return chroma_std >= min_chroma_std and entropy >= min_entropy * 0.92
 
 
