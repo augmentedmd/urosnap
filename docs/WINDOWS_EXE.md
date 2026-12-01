@@ -7,9 +7,9 @@ Physicians should not need Git, Python, or Cloudflare. The desktop package is a 
 3. Double-click **`OpenSnap.exe`**
 4. The default browser opens to `http://127.0.0.1:8000` with the full UI + local recorder
 
-If port 8000 is held by a **previous OpenSnap / leftover uvicorn** (common after Task Manager End task, crash, or closing without **Quit OpenSnap**), the next `OpenSnap.exe` launch tries to reclaim that listener automatically. You should rarely need Task Manager.
+If port 8000 is held by a **previous OpenSnap / leftover uvicorn** (common after Task Manager End task, crash, or closing without **Quit OpenSnap**), the next `OpenSnap.exe` launch **reclaims that listener automatically** (graceful Quit API, then terminate our PID via Windows TCP table / process scan) and continues startup — no Task Manager, no scary dialog for our leftovers.
 
-If something **else** owns port 8000, OpenSnap shows a dialog naming that program and does not kill it — close that program or run `OpenSnap.exe --port 8001`.
+If something **else** owns port 8000, OpenSnap shows a dialog naming that program and does not kill it — close that program or run `OpenSnap.exe --port 8001`. If a prior OpenSnap is mid-recording, launch asks you to stop the recording first instead of force-killing.
 
 **Quit OpenSnap** in the browser is still the preferred clean exit (releases the camera immediately). Unclean closes are treated as a first-class case: exit handlers release capture when Windows allows, and the next cold start recovers leftovers.
 

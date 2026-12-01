@@ -31,6 +31,7 @@ def test_looks_like_ours_rejects_foreign():
 
 
 def test_reclaim_foreign_owner_refuses_kill(monkeypatch):
+    monkeypatch.setattr(pr, "port_is_open", lambda host, port, timeout=0.25: True)
     monkeypatch.setattr(pr, "opensnap_health", lambda port, timeout=1.5: None)
     monkeypatch.setattr(
         pr,
@@ -49,13 +50,14 @@ def test_reclaim_foreign_owner_refuses_kill(monkeypatch):
 
 
 def test_reclaim_ours_via_graceful_shutdown(monkeypatch):
+    monkeypatch.setattr(pr, "port_is_open", lambda host, port, timeout=0.25: True)
     monkeypatch.setattr(
         pr,
         "opensnap_health",
         lambda port, timeout=1.5: {"service": "OpenSnap", "status": "ok"},
     )
     monkeypatch.setattr(pr, "listeners_on_port", lambda port: [])
-    monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=2.0: True)
+    monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=8.0: "ok")
     monkeypatch.setattr(pr, "wait_until_port_free", lambda host, port, timeout=8.0: True)
 
     result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
@@ -63,7 +65,72 @@ def test_reclaim_ours_via_graceful_shutdown(monkeypatch):
     assert "shut down cleanly" in result.message
 
 
+def test_reclaim_ours_via_graceful_gone_then_wait(monkeypatch):
+    """Connection reset during Quit still counts as reclaim if the port frees."""
+    monkeypatch.setattr(pr, "port_is_open", lambda host, port, timeout=0.25: True)
+    monkeypatch.setattr(
+        pr,
+        "opensnap_health",
+        lambda port, timeout=1.5: {"service": "OpenSnap", "status": "ok"},
+    )
+    monkeypatch.setattr(pr, "listeners_on_port", lambda port: [])
+    monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=8.0: "gone")
+    monkeypatch.setattr(pr, "wait_until_port_free", lambda host, port, timeout=8.0: True)
+
+    result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
+    assert result.reclaimed is True
+
+
+def test_reclaim_recording_refuses_force_kill(monkeypatch):
+    monkeypatch.setattr(pr, "port_is_open", lambda host, port, timeout=0.25: True)
+    monkeypatch.setattr(
+        pr,
+        "opensnap_health",
+        lambda port, timeout=1.5: {"service": "OpenSnap", "status": "ok"},
+    )
+    monkeypatch.setattr(
+        pr,
+        "listeners_on_port",
+        lambda port: [
+            pr.PortOwner(pid=99, name="opensnap.exe", cmdline="OpenSnap.exe", is_ours=True),
+        ],
+    )
+    killed: list[int] = []
+    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0: killed.append(pid) or True)
+    monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=8.0: "recording")
+
+    result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
+    assert result.reclaimed is False
+    assert "recording" in result.message.lower()
+    assert killed == []
+
+
+def test_reclaim_health_ours_terminates_sibling_when_port_pid_hidden(monkeypatch):
+    """Clinic bug: health proves OpenSnap but net_connections hides the PID."""
+    monkeypatch.setattr(pr, "port_is_open", lambda host, port, timeout=0.25: True)
+    monkeypatch.setattr(
+        pr,
+        "opensnap_health",
+        lambda port, timeout=1.5: {"service": "OpenSnap", "status": "ok"},
+    )
+    monkeypatch.setattr(pr, "listeners_on_port", lambda port: [])
+    monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=8.0: "failed")
+    monkeypatch.setattr(pr, "_opensnap_process_pids", lambda: [77])
+    monkeypatch.setattr(
+        pr,
+        "_owner_from_pid",
+        lambda pid: pr.PortOwner(pid=pid, name="opensnap.exe", cmdline="", is_ours=True),
+    )
+    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0: pid == 77)
+    monkeypatch.setattr(pr, "wait_until_port_free", lambda host, port, timeout=8.0: True)
+
+    result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
+    assert result.reclaimed is True
+    assert "Reclaimed" in result.message
+
+
 def test_reclaim_ours_via_terminate(monkeypatch):
+    monkeypatch.setattr(pr, "port_is_open", lambda host, port, timeout=0.25: True)
     monkeypatch.setattr(pr, "opensnap_health", lambda port, timeout=1.5: None)
     monkeypatch.setattr(
         pr,
@@ -77,6 +144,7 @@ def test_reclaim_ours_via_terminate(monkeypatch):
             ),
         ],
     )
+    monkeypatch.setattr(pr, "_opensnap_process_pids", lambda: [])
     monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0: pid == 99)
     monkeypatch.setattr(pr, "wait_until_port_free", lambda host, port, timeout=8.0: True)
 
