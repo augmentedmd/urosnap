@@ -193,7 +193,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<Health>('/api/health'),
   shutdown: () => request<{ shutting_down: boolean }>('/api/system/shutdown', { method: 'POST' }),
-  devices: () => request<CaptureDevice[]>('/api/capture/devices'),
+  devices: (force = false) =>
+    request<CaptureDevice[]>(`/api/capture/devices${force ? '?force=true' : ''}`),
+  reconnectCapture: () =>
+    request<{
+      ok: boolean
+      reconnecting: boolean
+      cameras_detected: number
+      camera_names: string[]
+      warning?: string | null
+    }>('/api/capture/reconnect', { method: 'POST' }),
   settings: () => request<Settings>('/api/settings'),
   updateSettings: (body: Partial<Settings>) =>
     request<Settings>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),

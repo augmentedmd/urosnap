@@ -11,7 +11,8 @@ OpenSnap can publish its **browser UI** to Cloudflare Workers Static Assets whil
 | Static React SPA (HTML/JS/CSS/fonts) | Video acquisition & recording |
 | Optional remote-control page shell | Automatic / manual snapshots |
 | `/opensnap.json` capability metadata | Patient demographics & Notes |
-| Explicit rejection of `/api/*` (HTTP 501) | SQLite, session files, PDFs |
+| `/download/windows` → latest `OpenSnap-windows.zip` (binary only) | SQLite, session files, PDFs |
+| Explicit rejection of `/api/*` (HTTP 501) | |
 
 **Cloudflare must never receive PHI, photos, video, or PDFs.** Do not put the recording service behind Cloudflare Tunnel for clinical traffic. Do not add D1/R2/KV bindings for patient data.
 
@@ -36,27 +37,27 @@ Confirm with `GET /opensnap.json` (`role: ui-shell`, `stores_phi: false`). `GET 
 
 ### A. Primary — OpenSnap.exe (recommended)
 
-No Cloudflare required. Double-click `OpenSnap.exe` → browser opens `http://127.0.0.1:8000` with UI + API same-origin. See [WINDOWS_EXE.md](WINDOWS_EXE.md).
+1. Download **OpenSnap-windows.zip** from the Cloudflare UI (**Download Windows package** / `/download/windows`) or from the GitHub Release.
+2. Extract (flat layout: `OpenSnap.exe` + `_internal` at the top level) and double-click `OpenSnap.exe` → browser opens `http://127.0.0.1:8000` with UI + API same-origin.
+3. No Cloudflare required for day-to-day recording. See [WINDOWS_EXE.md](WINDOWS_EXE.md).
 
 ### B. Optional — bookmarkable Cloudflare UI + local service
 
-Use when you want a stable HTTPS bookmark for the SPA while the recorder still runs on the clinic PC.
+Use when you want a stable HTTPS bookmark for the SPA (and the Windows download) while the recorder still runs on the clinic PC.
 
-**One-time:** run `OpenSnap.exe` once on the capture PC (registers the Windows `opensnap://` protocol). Optionally run `register-opensnap-protocol.ps1` from the zip for an explicit IT step.
-
-**Daily:**
-
-1. Open the Cloudflare Worker URL in Chrome/Edge **on that PC**
-2. If the recorder is not up, click **Start local service** (opens `opensnap://start` → launches `OpenSnap.exe`)
-3. When the browser prompts for **local network / private network** access, choose **Allow**
-4. In **Settings → Local processing connection**:
+1. Open the Cloudflare Worker URL (main Dashboard). Click **Download Windows package** if the PC does not have the EXE yet.
+2. **One-time:** run `OpenSnap.exe` once on the capture PC (registers the Windows `opensnap://` protocol). Optionally run `register-opensnap-protocol.ps1` from the zip for an explicit IT step.
+3. **Keep the local service running** on the Windows workstation (`OpenSnap.exe`, or `uvicorn` for IT/dev). On later days you may use the optional **Try opensnap://** control instead of hunting for the EXE.
+4. Confirm `http://127.0.0.1:8000/api/health` on that PC.
+5. When the browser prompts for **local network / private network** access for the Cloudflare site, choose **Allow**.
+6. In **Settings → Local processing connection**:
    - **Local recording service URL** → `http://127.0.0.1:8000` (same PC) or `http://<workstation-lan-ip>:8000`
    - **Public UI base URL** → the Cloudflare Worker URL (used inside iPhone QR links)
-5. Click **Test connection**, then **Save connection**
+7. Click **Test connection**, then **Save connection**.
 
-You can still start the EXE manually or run `uvicorn` for development; the deep-link is convenience, not a replacement for the EXE package.
+`opensnap://` deep-link controls on the UI are **optional** after EXE install; download + double-click remains the primary clinic path.
 
-The remote UI blocks clinical screens until `/api/health` succeeds against the local service. Patient data, media, and PDFs never leave the workstation.
+There is no separate connection gate — the Dashboard loads immediately with a download link when the local service is offline. Patient data, media, and PDFs never leave the workstation. Binary package download is not PHI.
 
 ### CORS / Private Network Access
 

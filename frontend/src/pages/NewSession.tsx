@@ -1,7 +1,9 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { RefreshCw } from 'lucide-react'
 import { api } from '@/lib/api'
+import { titleCase } from '@/lib/titleCase'
 import { Button, Card, Field, Input, PageHeader, Select } from '@/components/ui'
 
 const FPS = [5, 10, 15, 24, 30, 60]
@@ -17,16 +19,27 @@ function nowTime() {
 
 export function NewSession() {
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
-  const devices = useQuery({ queryKey: ['devices'], queryFn: api.devices })
+  const devices = useQuery({ queryKey: ['devices'], queryFn: () => api.devices() })
   const procedures = useQuery({ queryKey: ['procedures'], queryFn: api.procedureTypes })
+  const refreshDevices = useMutation({
+    mutationFn: async () => {
+      await api.reconnectCapture()
+      return api.devices(true)
+    },
+    onSuccess: (rows) => {
+      qc.setQueryData(['devices'], rows)
+      qc.invalidateQueries({ queryKey: ['health'] })
+    },
+  })
 
   const [form, setForm] = useState({
     first_name: '',
     last_name: '',
     date_of_birth: '',
     medical_record_number: '',
-    procedure_type: 'Diagnostic cystoscopy',
+    procedure_type: 'Diagnostic Cystoscopy',
     custom_procedure_name: '',
     save_custom_procedure: false,
     physician: '',
@@ -99,7 +112,7 @@ export function NewSession() {
               date_of_birth: form.date_of_birth || null,
               medical_record_number: form.medical_record_number,
             },
-            procedure_type: form.procedure_type || 'Diagnostic cystoscopy',
+            procedure_type: form.procedure_type || 'Diagnostic Cystoscopy',
             custom_procedure_name: isCustom ? form.custom_procedure_name || null : null,
             save_custom_procedure: isCustom && form.save_custom_procedure,
             physician: form.physician,
@@ -156,7 +169,7 @@ export function NewSession() {
               >
                 {(procedures.data ?? []).map((p) => (
                   <option key={p.id} value={p.name}>
-                    {p.name}
+                    {titleCase(p.name)}
                     {p.is_custom ? ' (saved custom)' : ''}
                   </option>
                 ))}
@@ -217,28 +230,43 @@ export function NewSession() {
               hint={
                 (devices.data ?? []).some((d) => d.source_type === 'camera' && d.available)
                   ? 'Real cameras are preferred automatically when Windows exposes them.'
-                  : 'No camera detected yet — synthetic simulator is active. Allow camera access for desktop apps in Windows Privacy settings, then refresh this page.'
+                  : 'No camera detected yet — synthetic simulator is active. Allow camera access for desktop apps in Windows Privacy settings, then use Retry camera.'
               }
             >
-              <Select
-                value={form.capture_device_id}
-                onChange={(e) => {
-                  const device = devices.data?.find((d) => d.id === e.target.value)
-                  setForm({
-                    ...form,
-                    capture_device_id: e.target.value,
-                    capture_source: device?.source_type || 'synthetic',
-                    resolution: device?.resolutions?.[0] || form.resolution,
-                  })
-                }}
-              >
-                {(devices.data ?? []).map((d) => (
-                  <option key={d.id} value={d.id} disabled={!d.available}>
-                    {d.name}
-                    {!d.available ? ' (unavailable)' : ''}
-                  </option>
-                ))}
-              </Select>
+              <div className="flex gap-2">
+                <Select
+                  className="flex-1"
+                  value={form.capture_device_id}
+                  onChange={(e) => {
+                    const device = devices.data?.find((d) => d.id === e.target.value)
+                    setForm({
+                      ...form,
+                      capture_device_id: e.target.value,
+                      capture_source: device?.source_type || 'synthetic',
+                      resolution: device?.resolutions?.[0] || form.resolution,
+                    })
+                  }}
+                >
+                  {(devices.data ?? []).map((d) => (
+                    <option key={d.id} value={d.id} disabled={!d.available}>
+                      {d.name}
+                      {!d.available ? ' (unavailable)' : ''}
+                    </option>
+                  ))}
+                </Select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={refreshDevices.isPending}
+                  onClick={() => refreshDevices.mutate()}
+                  title="Re-scan USB capture devices"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${refreshDevices.isPending ? 'animate-spin' : ''}`}
+                  />
+                  Retry camera
+                </Button>
+              </div>
             </Field>
             <Field label="Resolution">
               <Select

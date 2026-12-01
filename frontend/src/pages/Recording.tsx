@@ -2,8 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Camera, Images, Square, Circle } from 'lucide-react'
+import { Camera, Images, RefreshCw, Square, Circle } from 'lucide-react'
 import { api } from '@/lib/api'
+import { titleCase } from '@/lib/titleCase'
 import { formatDuration } from '@/lib/utils'
 import { LivePreview } from '@/components/LivePreview'
 import { PatientDemographicsEditor } from '@/components/PatientDemographicsEditor'
@@ -64,20 +65,34 @@ export function Recording() {
     mutationFn: () => api.revokePairing(sessionId),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['pairing', sessionId] }),
   })
+  const retryCamera = useMutation({
+    mutationFn: () => api.reconnectCapture(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['recording', sessionId] })
+      qc.invalidateQueries({ queryKey: ['devices'] })
+      qc.invalidateQueries({ queryKey: ['health'] })
+    },
+  })
 
   const s = status.data
   const recording = s?.state === 'recording'
   // Always allow Stop while a take is in progress — never trap the user if status flaps to "error".
   const canStop =
     recording || ((s?.elapsed_sec ?? 0) > 0 && s?.state !== 'stopped' && s?.state !== 'ready')
-
+  const warningText = (s?.warning ?? '').toLowerCase()
+  const captureRecovering =
+    retryCamera.isPending ||
+    warningText.includes('scrambled') ||
+    warningText.includes('solid flood') ||
+    warningText.includes('reconnecting capture') ||
+    warningText.includes('colors look wrong')
   return (
     <div>
       <PageHeader
         title="Active Recording"
         subtitle={
           session.data
-            ? `${session.data.display_procedure_name} · ${session.data.patient_name}`
+            ? `${titleCase(session.data.display_procedure_name)} · ${session.data.patient_name}`
             : 'Loading session…'
         }
         actions={
@@ -98,7 +113,15 @@ export function Recording() {
       <div className="grid gap-5 xl:grid-cols-[1.4fr_0.8fr]">
         <Card className="overflow-hidden animate-fade-up">
           <div className="relative aspect-video bg-slate-900">
-            <LivePreview sessionId={sessionId} />
+            <LivePreview
+              sessionId={sessionId}
+              recovering={captureRecovering}
+              recoveringLabel={
+                retryCamera.isPending
+                  ? 'Retrying camera…'
+                  : 'Fixing preview colors — reconnecting capture…'
+              }
+            />
             {recording ? (
               <div className="absolute left-4 top-4 flex items-center gap-2 rounded-md bg-red-600 px-3 py-1.5 text-sm font-semibold text-white">
                 <span className="rec-dot h-2.5 w-2.5 rounded-full bg-white" />
@@ -198,6 +221,19 @@ export function Recording() {
             ) : null}
             {s?.error ? (
               <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">{s.error}</div>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={retryCamera.isPending}
+              onClick={() => retryCamera.mutate()}
+              title="Release and reopen the HDMI/USB capture device"
+            >
+              <RefreshCw className={`h-4 w-4 ${retryCamera.isPending ? 'animate-spin' : ''}`} />
+              {retryCamera.isPending ? 'Reconnecting…' : 'Retry camera'}
+            </Button>
+            {retryCamera.isError ? (
+              <div className="text-xs text-red-700">{(retryCamera.error as Error).message}</div>
             ) : null}
             <div>
               <label className="mb-1 block text-sm font-semibold">Snapshot interval</label>

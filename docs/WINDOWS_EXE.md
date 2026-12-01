@@ -2,12 +2,16 @@
 
 Physicians should not need Git, Python, or Cloudflare. The desktop package is a double-click app:
 
-1. Download **OpenSnap-windows.zip** from the GitHub Release (or CI artifact)
-2. Extract the **entire** `OpenSnap` folder (keep `_internal` next to `OpenSnap.exe` — do not run the EXE from inside the zip)
+1. Download **OpenSnap-windows.zip** from the Cloudflare UI (**Download Windows package**, path `/download/windows`) or from the GitHub Release latest asset
+2. Extract the zip — **`OpenSnap.exe`** and **`_internal`** appear at the top level (do not run the EXE from inside the zip)
 3. Double-click **`OpenSnap.exe`**
 4. The default browser opens to `http://127.0.0.1:8000` with the full UI + local recorder
 
-If the browser shows JSON saying **Frontend not built yet**, port 8000 is usually already taken by an old `uvicorn`/source install without the UI. Quit that process in Task Manager, then start `OpenSnap.exe` again.
+If port 8000 is held by a **previous OpenSnap / leftover uvicorn** (common after Task Manager End task, crash, or closing without **Quit OpenSnap**), the next `OpenSnap.exe` launch tries to reclaim that listener automatically. You should rarely need Task Manager.
+
+If something **else** owns port 8000, OpenSnap shows a dialog naming that program and does not kill it — close that program or run `OpenSnap.exe --port 8001`.
+
+**Quit OpenSnap** in the browser is still the preferred clean exit (releases the camera immediately). Unclean closes are treated as a first-class case: exit handlers release capture when Windows allows, and the next cold start recovers leftovers.
 
 All video, snapshots, patient data, and PDFs stay on that Windows PC under:
 
@@ -20,23 +24,21 @@ All video, snapshots, patient data, and PDFs stay on that Windows PC under:
 - Opens the browser automatically
 - Prefers a real USB/webcam capture device when Windows exposes one; otherwise uses synthetic video
 
-Optional: you may also bookmark the Cloudflare-hosted **UI shell** while still running this EXE as the local recorder. Cloudflare never receives PHI or media; see [CLOUDFLARE.md](CLOUDFLARE.md). The EXE packaging path is independent and remains fully supported.
+Optional: you may also bookmark the Cloudflare-hosted **UI shell** while still running this EXE as the local recorder. That site hosts the Windows download redirect and never receives PHI or media; see [CLOUDFLARE.md](CLOUDFLARE.md). The EXE packaging path is independent and remains fully supported.
 
-## Start from the Cloudflare website (`opensnap://`)
+### Optional `opensnap://` deep-link
 
-A webpage cannot start Windows programs by itself. On first launch, `OpenSnap.exe` registers a per-user URL protocol:
+A webpage cannot start Windows programs by itself. Download + double-click is primary. On first launch, `OpenSnap.exe` registers a per-user URL protocol (`opensnap://start` / `opensnap://open`). IT can also run `register-opensnap-protocol.ps1` (bundled next to the EXE) or `OpenSnap.exe --register-protocol`. After that, the Cloudflare UI can optionally offer **Try opensnap://**. Ignore that control if the browser has no handler — re-download and run the EXE instead.
 
-- `opensnap://start` — start the local recorder (used by the Cloudflare **Start local service** button)
-- `opensnap://open` — start and open the local browser UI
+### If the app says “Synthetic pattern” / camera not found
 
-After that one-time registration, clinic staff can use the Cloudflare bookmark without finding the EXE each day. IT can also run `register-opensnap-protocol.ps1` (bundled next to the EXE) or `OpenSnap.exe --register-protocol`.
-
-### If the app says “Synthetic pattern”
-
-1. Confirm the HDMI-to-USB device (or webcam) appears under **Device Manager → Cameras**.
-2. **Windows Settings → Privacy & security → Camera** → enable camera access and **Let desktop apps access your camera**.
-3. Close Zoom / Teams / OBS / other apps that may lock the device.
-4. Fully quit `OpenSnap.exe`, start it again, open **New Session** — you should see `Capture device 0 (DirectShow)` (or similar) and it should be selected automatically.
+1. On **New Session** or **Active Recording**, tap **Retry camera** — OpenSnap releases and reopens the DirectShow/MSMF handle without unplugging USB.
+2. Confirm the HDMI-to-USB device (or webcam) appears under **Device Manager → Cameras**.
+3. **Windows Settings → Privacy & security → Camera** → enable camera access and **Let desktop apps access your camera**.
+4. Close Zoom / Teams / OBS / other apps that may lock the device.
+5. Fully quit via **Quit OpenSnap**, start again, open **New Session** — you should see `Capture device 0 (DirectShow)` (or similar) and it should be selected automatically.
+6. **Scrambled / rainbow / solid-red preview:** OpenSnap detects corrupt frames (including near-solid red/magenta floods), drains stale buffers after open/reconnect, and auto-reopens (flipping MSMF ↔ DirectShow). Prefer **Retry camera** over killing the EXE if auto-recover stalls — Retry clears the bad frame and switches backend without quitting.
+7. **Hardware-only:** if HDMI into the stick is unlocked (dongle “No signal” OSD), reseat HDMI / power the tower. USB unplug/replug is a last resort when Windows itself lost the UVC device.
 
 ## iPhone remote
 
@@ -64,4 +66,4 @@ cd urosnap
 
 Output: `dist\OpenSnap-windows.zip`
 
-CI: `.github/workflows/build-windows-exe.yml` builds the same zip on `main` and attaches it to version tags (`v*`).
+CI: `.github/workflows/build-windows-exe.yml` builds the same zip on `main` and publishes it to the GitHub Release used by `/download/windows` (`releases/latest/download/OpenSnap-windows.zip`). Version tags (`v*`) also attach the zip.

@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, HardDrive, Play, Plus, Video } from 'lucide-react'
+import { AlertTriangle, Download, HardDrive, Play, Plus, Video } from 'lucide-react'
 import { api } from '@/lib/api'
+import { getWindowsPackageDownloadUrl } from '@/lib/download'
 import { launchOpenSnapProtocol } from '@/lib/protocol'
 import { getServiceBaseUrl, isRemoteUiShell, isSameOriginService } from '@/lib/runtime'
+import { titleCase } from '@/lib/titleCase'
 import { formatBytes, formatDate } from '@/lib/utils'
 import { DeleteSessionButton } from '@/components/DeleteSessionButton'
 import { Badge, Button, Card, PageHeader, StatusDot } from '@/components/ui'
@@ -15,6 +17,8 @@ export function Dashboard() {
   const h = health.data
   const warnings = h?.warnings ?? []
   const serviceBase = getServiceBaseUrl() || window.location.origin
+  const downloadUrl = getWindowsPackageDownloadUrl()
+  const remoteShell = isRemoteUiShell()
 
   return (
     <div>
@@ -26,12 +30,22 @@ export function Dashboard() {
             : `UI may be remote; processing is local at ${serviceBase}`
         }
         actions={
-          <Link to="/sessions/new">
-            <Button size="lg">
-              <Plus className="h-5 w-5" />
-              New Session
-            </Button>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {remoteShell ? (
+              <a href={downloadUrl} rel="noreferrer">
+                <Button type="button" size="lg" variant="secondary">
+                  <Download className="h-5 w-5" />
+                  Download Windows package
+                </Button>
+              </a>
+            ) : null}
+            <Link to="/sessions/new">
+              <Button size="lg">
+                <Plus className="h-5 w-5" />
+                New Session
+              </Button>
+            </Link>
+          </div>
         }
       />
 
@@ -91,11 +105,19 @@ export function Dashboard() {
             <div className="space-y-2">
               <div className="font-semibold text-red-900">Local recording service unreachable</div>
               <p className="text-sm text-red-900">
-                {isRemoteUiShell() ? (
+                {remoteShell ? (
                   <>
-                    Use <strong>Start local service</strong> (opens <code>opensnap://start</code> after
-                    one-time EXE install), or double-click <strong>OpenSnap.exe</strong>. This
-                    Cloudflare page cannot capture video by itself — PHI stays on the PC.
+                    Download <strong>OpenSnap-windows.zip</strong> from this site, extract it, and
+                    double-click <strong>OpenSnap.exe</strong>. Prefer the local window at{' '}
+                    <a
+                      className="font-semibold underline"
+                      href="http://127.0.0.1:8000"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      http://127.0.0.1:8000
+                    </a>
+                    . This Cloudflare page cannot capture video by itself — PHI stays on the PC.
                   </>
                 ) : (
                   <>
@@ -114,18 +136,27 @@ export function Dashboard() {
                 )}
               </p>
               <div className="flex flex-wrap items-center gap-3 text-sm">
-                {isRemoteUiShell() ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => {
-                      launchOpenSnapProtocol()
-                      window.setTimeout(() => void health.refetch(), 2500)
-                    }}
-                  >
-                    <Play className="h-4 w-4" />
-                    Start local service
-                  </Button>
+                {remoteShell ? (
+                  <>
+                    <a href={downloadUrl} rel="noreferrer">
+                      <Button type="button" size="sm">
+                        <Download className="h-4 w-4" />
+                        Download Windows package
+                      </Button>
+                    </a>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        launchOpenSnapProtocol()
+                        window.setTimeout(() => void health.refetch(), 2500)
+                      }}
+                    >
+                      <Play className="h-4 w-4" />
+                      Try opensnap:// (optional)
+                    </Button>
+                  </>
                 ) : null}
                 <a className="font-semibold underline text-red-950" href={`${serviceBase}/api/health`} target="_blank" rel="noreferrer">
                   Check /api/health
@@ -177,7 +208,7 @@ export function Dashboard() {
               {(sessions.data ?? []).slice(0, 8).map((s) => (
                 <tr key={s.public_id} className="border-t border-[var(--color-line)]">
                   <td className="px-4 py-3">{s.patient_name}</td>
-                  <td className="px-4 py-3">{s.display_procedure_name}</td>
+                  <td className="px-4 py-3">{titleCase(s.display_procedure_name)}</td>
                   <td className="px-4 py-3 whitespace-nowrap">{formatDate(s.procedure_date)}</td>
                   <td className="px-4 py-3">
                     <Badge

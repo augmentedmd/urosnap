@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { FolderOpen, Play } from 'lucide-react'
+import { Download, FolderOpen, Play } from 'lucide-react'
 import { api, type Settings as SettingsType, type StorageBrowse } from '@/lib/api'
+import { WINDOWS_PACKAGE_LABEL, getWindowsPackageDownloadUrl } from '@/lib/download'
 import { launchOpenSnapProtocol } from '@/lib/protocol'
 import {
   getServiceBaseUrl,
@@ -10,6 +11,7 @@ import {
   setStoredServiceUrl,
   setStoredUiBaseUrl,
 } from '@/lib/runtime'
+import { titleCase } from '@/lib/titleCase'
 import { Button, Card, Field, Input, PageHeader, Select } from '@/components/ui'
 
 const empty: SettingsType = {
@@ -32,7 +34,7 @@ const empty: SettingsType = {
 export function SettingsPage() {
   const qc = useQueryClient()
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
-  const devices = useQuery({ queryKey: ['devices'], queryFn: api.devices })
+  const devices = useQuery({ queryKey: ['devices'], queryFn: () => api.devices() })
   const procedures = useQuery({ queryKey: ['procedures'], queryFn: api.procedureTypes })
   const [form, setForm] = useState<SettingsType>(empty)
   const [serviceUrlInput, setServiceUrlInput] = useState('')
@@ -43,6 +45,8 @@ export function SettingsPage() {
   const [browse, setBrowse] = useState<StorageBrowse | null>(null)
   const [browseError, setBrowseError] = useState<string | null>(null)
   const [browseLoading, setBrowseLoading] = useState(false)
+  const downloadUrl = getWindowsPackageDownloadUrl()
+  const remoteShell = isRemoteUiShell()
 
   useEffect(() => {
     if (settings.data) setForm(settings.data)
@@ -99,12 +103,21 @@ export function SettingsPage() {
         <Card className="space-y-4 p-5">
           <h2 className="text-lg font-semibold">Local processing connection</h2>
           <p className="text-xs text-[var(--color-muted)]">
-            Cloudflare may host only the OpenSnap UI shell. Video, snapshots, patient data, and PDFs
-            always stay on the local Windows recording service (OpenSnap.exe or uvicorn). Do not point
-            these URLs at Cloudflare. After one-time OpenSnap.exe install,{' '}
-            <strong>Start local service</strong> uses the <code>opensnap://</code> deep-link so staff
-            need not find the EXE each day. EXE packaging remains the preferred clinical path.
+            Cloudflare may host only the OpenSnap UI shell (plus a Windows package download). Video,
+            snapshots, patient data, and PDFs always stay on the local Windows recording service
+            (OpenSnap.exe or uvicorn). Do not point these URLs at Cloudflare. Prefer downloading{' '}
+            {WINDOWS_PACKAGE_LABEL} and running OpenSnap.exe; <code>opensnap://</code> is optional.
           </p>
+          {remoteShell ? (
+            <div className="flex flex-wrap gap-2">
+              <a href={downloadUrl} rel="noreferrer">
+                <Button type="button" variant="secondary">
+                  <Download className="h-4 w-4" />
+                  Download Windows package
+                </Button>
+              </a>
+            </div>
+          ) : null}
           <Field
             label="Local recording service URL"
             hint="Used by this browser for all API and media calls. Example: http://127.0.0.1:8000 (OpenSnap.exe) or http://192.168.1.20:8000"
@@ -139,19 +152,19 @@ export function SettingsPage() {
             </div>
           ) : null}
           <div className="flex flex-wrap justify-end gap-2">
-            {isRemoteUiShell() ? (
+            {remoteShell ? (
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  setProbeMessage('Asking Windows to start OpenSnap via opensnap://start…')
+                  setProbeMessage('Optional: asking Windows via opensnap://start…')
                   setProbeOk(null)
                   launchOpenSnapProtocol()
                   window.setTimeout(() => void probeConnection(), 2500)
                 }}
               >
                 <Play className="h-4 w-4" />
-                Start local service
+                Try opensnap:// (optional)
               </Button>
             ) : null}
             <Button type="button" variant="outline" onClick={() => void probeConnection()}>
@@ -214,7 +227,7 @@ export function SettingsPage() {
               <option value="">—</option>
               {(procedures.data ?? []).map((p) => (
                 <option key={p.id} value={p.name}>
-                  {p.name}
+                  {titleCase(p.name)}
                 </option>
               ))}
             </Select>

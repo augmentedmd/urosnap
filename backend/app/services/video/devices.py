@@ -113,6 +113,151 @@ def frame_has_signal(
     return mean >= min_mean or std >= min_std
 
 
+def frame_looks_corrupt(
+    frame,
+    *,
+    min_neighbor_mad: float = 42.0,
+    min_entropy: float = 7.15,
+    min_chroma_std: float = 48.0,
+    # Near-solid / banded DirectShow garbage (clinic screenshot: vivid red + magenta bands).
+    max_flat_std: float = 28.0,
+    min_channel_dominance: float = 0.68,
+    min_dominant_mean: float = 110.0,
+    min_channel_gap: float = 80.0,
+    min_band_row_mad: float = 6.0,
+    max_band_col_mad: float = 4.0,
+) -> bool:
+    """True for scrambled / flood / banded frames (wrong stride, stale buffer, bad pixfmt).
+
+    Covers two clinic failure modes:
+    1) High-frequency multicolored noise (classic OpenCV garbage).
+    2) Near-solid vivid floods (esp. red/magenta) with optional horizontal bands —
+       these look "valid" to signal checks (mean/std pass) but are not endoscopy.
+    """
+    if frame is None:
+        return False
+    try:
+        if frame.ndim != 3 or frame.shape[-1] < 3:
+            return False
+        sample = frame[::4, ::4]
+        if sample.shape[0] < 4 or sample.shape[1] < 4:
+            return False
+        f = sample.astype(np.float32)
+        hdiff = float(np.mean(np.abs(f[:, 1:] - f[:, :-1])))
+        vdiff = float(np.mean(np.abs(f[1:, :] - f[:-1, :])))
+        neighbor_mad = (hdiff + vdiff) * 0.5
+
+        gray = (0.114 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.299 * f[:, :, 2]).astype(np.uint8)
+        hist, _ = np.histogram(gray.ravel(), bins=256, range=(0, 256))
+        total = float(hist.sum())
+        if total <= 0:
+            return False
+        probs = hist.astype(np.float64) / total
+        probs = probs[probs > 0]
+        entropy = float(-np.sum(probs * np.log2(probs)))
+
+        chroma = f.max(axis=-1) - f.min(axis=-1)
+        chroma_std = float(np.std(chroma))
+        chroma_mean = float(np.mean(chroma))
+
+        # Per-channel means (OpenCV BGR).
+        ch_means = f.reshape(-1, 3).mean(axis=0)
+        ch_sum = float(ch_means.sum()) + 1e-6
+        dominant = float(ch_means.max())
+        weakest = float(ch_means.min())
+        dominance = dominant / ch_sum
+        # Spatial flatness must ignore cross-channel gaps (solid red has high np.std(BGR)).
+        luma_std = float(np.std(gray.astype(np.float32)))
+        channel_spatial_std = float(
+            np.mean([float(np.std(f[:, :, c])) for c in range(3)])
+        )
+        flat = min(luma_std, channel_spatial_std)
+
+        # Horizontal banding: use full-frame row means (subsample can miss thin bands).
+        full = frame[::2, ::2].astype(np.float32)
+        full_gray = 0.114 * full[:, :, 0] + 0.587 * full[:, :, 1] + 0.299 * full[:, :, 2]
+        row_luma = full_gray.mean(axis=1)
+        col_luma = full_gray.mean(axis=0)
+        row_mad = float(np.mean(np.abs(np.diff(row_luma)))) if row_luma.size > 1 else 0.0
+        col_mad = float(np.mean(np.abs(np.diff(col_luma)))) if col_luma.size > 1 else 0.0
+    except Exception:  # noqa: BLE001
+        return False
+
+    # --- Near-solid / extreme channel flood (missed by #34 high-frequency checks) ---
+    # Endoscopy FOV is never a near-uniform neon red/magenta/green/blue field.
+    if flat <= max_flat_std and dominant >= min_dominant_mean:
+        if dominance >= min_channel_dominance and (dominant - weakest) >= min_channel_gap:
+            return True
+        # Saturated red/magenta flood: R high, G suppressed (BGR indices 2 / 1).
+        # Clinic screenshot was ~R 210 / G 35 with optional magenta bands — not pink tissue.
+        _b_m, g_m, r_m = float(ch_means[0]), float(ch_means[1]), float(ch_means[2])
+        if (
+            flat <= max_flat_std * 1.25
+            and r_m >= 175.0
+            and g_m <= 55.0
+            and (r_m - g_m) >= 100.0
+            and chroma_mean >= 50.0
+        ):
+            return True
+
+    # Magenta/pink horizontal bands on a flat field (common wrong-pixfmt / stride garbage).
+    if (
+        row_mad >= min_band_row_mad
+        and col_mad <= max_band_col_mad
+        and chroma_mean >= 35.0
+        and dominant >= 100.0
+        and flat <= max_flat_std * 2.0
+    ):
+        return True
+
+    # --- High-frequency rainbow static (#34 path) ---
+    if neighbor_mad < min_neighbor_mad:
+        return False
+    if neighbor_mad >= min_neighbor_mad * 1.25 and entropy >= min_entropy * 0.97:
+        return True
+    return chroma_std >= min_chroma_std and entropy >= min_entropy * 0.92
+
+
+def frame_is_usable(frame) -> bool:
+    """Frame has HDMI lock-like content and is not scrambled garbage."""
+    return frame_has_signal(frame) and not frame_looks_corrupt(frame)
+
+
+def camera_index_from_device_id(device_id: Optional[str]) -> int:
+    if device_id and device_id.startswith("camera:"):
+        return int(device_id.split(":", 1)[1])
+    if device_id and device_id.isdigit():
+        return int(device_id)
+    return 0
+
+
+def rotate_backend_preference(device_id: Optional[str]) -> Optional[str]:
+    """Prefer the other Windows backend (MSMF ↔ DSHOW) after corrupt-frame recovery."""
+    index = camera_index_from_device_id(device_id)
+    backends = [(b, n) for b, n in _default_backends() if n != "Auto"]
+    if not backends:
+        _index_backends.pop(index, None)
+        return None
+    current = _index_backends.get(index)
+    if current is None:
+        # No preference yet — pin the second backend so reopen is not identical.
+        if len(backends) > 1:
+            _index_backends[index] = backends[1][0]
+            logger.info(
+                "Corrupt recover: preferring %s for camera:%s", backends[1][1], index
+            )
+            return backends[1][1]
+        return backends[0][1]
+    for i, (backend, name) in enumerate(backends):
+        if backend == current:
+            nxt_b, nxt_n = backends[(i + 1) % len(backends)]
+            _index_backends[index] = nxt_b
+            logger.info("Corrupt recover: rotated camera:%s to %s", index, nxt_n)
+            return nxt_n
+    _index_backends[index] = backends[0][0]
+    return backends[0][1]
+
+
 def _warm_read(
     cap: cv2.VideoCapture,
     tries: int = 20,
@@ -122,20 +267,56 @@ def _warm_read(
 ):
     """DirectShow capture cards often return no frame for the first reads after open.
 
-    When require_signal=True, keep reading past empty/black frames so we do not
-    "lock" onto a no-signal black field (common on session start).
+    When require_signal=True, keep reading past empty/black/corrupt frames so we do not
+    "lock" onto a no-signal black field or scrambled buffer (common on session start).
     """
     last = None
     for _ in range(tries):
         ok, frame = cap.read()
         if ok and frame is not None:
             last = frame
-            if not require_signal or frame_has_signal(frame):
+            if not require_signal:
+                return frame
+            if frame_is_usable(frame):
                 return frame
         time.sleep(delay)
     if require_signal:
         return None
     return last
+
+
+def drain_until_stable(
+    cap: cv2.VideoCapture,
+    *,
+    tries: int = 45,
+    delay: float = 0.04,
+    stable_needed: int = 3,
+    require_signal: bool = True,
+):
+    """Discard leading frames until several consecutive usable frames arrive.
+
+    Stale DirectShow/MSMF buffers after reopen often deliver a few bad frames before
+    a stable good one. Returns the last frame of the stable streak, or None.
+    """
+    streak = 0
+    last_good = None
+    for _ in range(tries):
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            streak = 0
+            time.sleep(delay)
+            continue
+        usable = frame_is_usable(frame) if require_signal else not frame_looks_corrupt(frame)
+        if not usable:
+            streak = 0
+            time.sleep(delay)
+            continue
+        streak += 1
+        last_good = frame
+        if streak >= stable_needed:
+            return frame
+        time.sleep(delay)
+    return None if require_signal else last_good
 
 
 def _probe_camera(index: int, backend: int, backend_name: str) -> Optional[CaptureDevice]:
@@ -173,6 +354,25 @@ def _probe_camera(index: int, backend: int, backend_name: str) -> Optional[Captu
             except Exception:  # noqa: BLE001
                 pass
     return None
+
+
+def invalidate_device_cache() -> None:
+    """Drop the probe cache so the next list/open re-enumerates USB capture devices."""
+    global _device_cache, _device_cache_at
+    _device_cache = None
+    _device_cache_at = 0.0
+
+
+def release_capture(cap: Optional[cv2.VideoCapture]) -> None:
+    """Release a DirectShow/MSMF handle; never raise to the caller."""
+    if cap is None:
+        return
+    try:
+        cap.release()
+    except Exception:  # noqa: BLE001
+        pass
+    # Brief pause so Windows finishes tearing down the filter graph before reopen.
+    time.sleep(0.15)
 
 
 def list_capture_devices(max_index: int = 8, *, force: bool = False) -> list[CaptureDevice]:
@@ -284,11 +484,7 @@ def open_capture(
             raise RuntimeError(f"Unable to open sample video at {path}")
         return cap
 
-    index = 0
-    if device_id and device_id.startswith("camera:"):
-        index = int(device_id.split(":", 1)[1])
-    elif device_id and device_id.isdigit():
-        index = int(device_id)
+    index = camera_index_from_device_id(device_id)
 
     backends = list(_default_backends())
     preferred = _index_backends.get(index)
@@ -297,18 +493,19 @@ def open_capture(
         backends = [(preferred, preferred_name)] + [(b, n) for b, n in backends if b != preferred]
 
     last_error = "unknown"
-    for attempt in range(2):
+    # Extra attempts help after unclean EXE exit / USB re-enumeration without unplug.
+    for attempt in range(3):
         for backend, backend_name in backends:
             for cap in _open_attempts(index, backend):
                 if not cap.isOpened():
-                    cap.release()
+                    release_capture(cap)
                     last_error = f"{backend_name} could not open index {index}"
                     continue
-                # Prefer a non-black frame so we don't accept an unlocked HDMI input.
-                if _warm_read(cap, tries=40, delay=0.05, require_signal=True) is None:
-                    cap.release()
+                # Drain until a stable non-black, non-scrambled frame (stale buffers after reopen).
+                if drain_until_stable(cap, tries=40, delay=0.05, stable_needed=3) is None:
+                    release_capture(cap)
                     last_error = (
-                        f"{backend_name} opened index {index} but produced no video signal"
+                        f"{backend_name} opened index {index} but produced no stable video signal"
                     )
                     continue
                 _index_backends[index] = backend
@@ -316,12 +513,13 @@ def open_capture(
                     "Opened camera:%s with %s (attempt %s)", index, backend_name, attempt + 1
                 )
                 return cap
-        time.sleep(0.35 * (attempt + 1))
+        time.sleep(0.45 * (attempt + 1))
 
     raise RuntimeError(
         f"Unable to open camera index {index} ({last_error}). "
         "On Windows: Settings → Privacy & security → Camera → allow desktop apps, "
-        "confirm the USB capture device in Device Manager, and close other apps using it."
+        "confirm the USB capture device in Device Manager, close other apps using it, "
+        "or tap Retry camera in the recording screen."
     )
 
 
@@ -334,11 +532,7 @@ def open_capture_quick(
     Used for reconnect / upgrade so a hung MSMF/DirectShow read cannot stall
     the preview thread for seconds. Caller must invoke this on the acquisition thread.
     """
-    index = 0
-    if device_id and device_id.startswith("camera:"):
-        index = int(device_id.split(":", 1)[1])
-    elif device_id and device_id.isdigit():
-        index = int(device_id)
+    index = camera_index_from_device_id(device_id)
 
     backends = list(_default_backends())
     preferred = _index_backends.get(index)
@@ -349,24 +543,29 @@ def open_capture_quick(
     backends = [(b, n) for b, n in backends if n != "Auto"] or backends
 
     last_error = "unknown"
-    for backend, backend_name in backends:
-        for cap in _open_attempts(index, backend):
-            if not cap.isOpened():
-                cap.release()
-                last_error = f"{backend_name} could not open index {index}"
-                continue
-            # Do not force a resolution: renegotiating format right after open can make
-            # DirectShow stop delivering frames. The pipeline resizes frames instead.
-            # Require non-black frames (~1.5s): capture cards often return black until
-            # HDMI/SDI locks; accepting black makes session-start preview stay dark
-            # until a later reopen (e.g. leave page → idle-stop → return).
-            if _warm_read(cap, tries=30, delay=0.05, require_signal=True) is None:
-                cap.release()
-                last_error = (
-                    f"{backend_name} opened index {index} but produced no video signal"
+    for attempt in range(2):
+        for backend, backend_name in backends:
+            for cap in _open_attempts(index, backend):
+                if not cap.isOpened():
+                    release_capture(cap)
+                    last_error = f"{backend_name} could not open index {index}"
+                    continue
+                # Do not force a resolution: renegotiating format right after open can make
+                # DirectShow stop delivering frames. The pipeline resizes frames instead.
+                # Drain past black/OSD/scrambled leading frames until HDMI lock looks stable.
+                if drain_until_stable(cap, tries=36, delay=0.04, stable_needed=3) is None:
+                    release_capture(cap)
+                    last_error = (
+                        f"{backend_name} opened index {index} but produced no stable video signal"
+                    )
+                    continue
+                _index_backends[index] = backend
+                logger.info(
+                    "Quick-opened camera:%s with %s (attempt %s)",
+                    index,
+                    backend_name,
+                    attempt + 1,
                 )
-                continue
-            _index_backends[index] = backend
-            logger.info("Quick-opened camera:%s with %s", index, backend_name)
-            return cap
+                return cap
+        time.sleep(0.3 * (attempt + 1))
     raise RuntimeError(last_error)

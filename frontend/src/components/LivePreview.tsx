@@ -5,6 +5,9 @@ type Props = {
   sessionId: string
   className?: string
   alt?: string
+  /** When true, dim the last frame and show a reconnect banner (scrambled/flood recover). */
+  recovering?: boolean
+  recoveringLabel?: string
 }
 
 /**
@@ -14,7 +17,13 @@ type Props = {
  * (mixed content / private-network). Poll a single JPEG via fetch with the
  * desktop token instead, and render a blob URL.
  */
-export function LivePreview({ sessionId, className, alt = 'Live endoscopy preview' }: Props) {
+export function LivePreview({
+  sessionId,
+  className,
+  alt = 'Live endoscopy preview',
+  recovering = false,
+  recoveringLabel = 'Reconnecting capture…',
+}: Props) {
   const [src, setSrc] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const blobRef = useRef<string | null>(null)
@@ -76,12 +85,23 @@ export function LivePreview({ sessionId, className, alt = 'Live endoscopy previe
   return (
     <div className={`relative h-full w-full bg-slate-900 ${className ?? ''}`}>
       {src ? (
-        <img src={src} alt={alt} className="h-full w-full object-contain" />
+        <img
+          src={src}
+          alt={alt}
+          className={`h-full w-full object-contain transition-opacity ${recovering ? 'opacity-35' : ''}`}
+        />
       ) : (
         <div className="flex h-full items-center justify-center px-6 text-center text-sm text-white/70">
           {error ? `Waiting for local preview… (${error})` : 'Connecting to local preview…'}
         </div>
       )}
+      {recovering ? (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/55 px-6">
+          <div className="rounded-md bg-amber-500/95 px-4 py-2 text-center text-sm font-semibold text-slate-950 shadow">
+            {recoveringLabel}
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }
