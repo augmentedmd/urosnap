@@ -77,31 +77,41 @@ def request_graceful_shutdown(port: int, desktop_token: str, timeout: float = 8.
         ``failed`` — could not confirm acceptance
         ``gone`` — connection dropped in a way that usually means exit started
     """
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/system/shutdown",
-        method="POST",
-        headers={"X-Desktop-Token": desktop_token},
-        data=b"",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
-            body = json.load(res)
-            return "ok" if body.get("shutting_down") else "failed"
-    except urllib.error.HTTPError as exc:
-        if exc.code == 409:
-            logger.warning("Graceful shutdown refused: recording in progress on port %s", port)
-            return "recording"
-        logger.info("Graceful shutdown HTTP %s on port %s", exc.code, port)
-        return "failed"
-    except Exception as exc:  # noqa: BLE001
-        # Camera release can outlive the HTTP response; a reset/refused often means
-        # the leftover already began exiting.
-        msg = str(exc).lower()
-        if any(token in msg for token in ("reset", "refused", "closed", "timed out", "timeout")):
-            logger.info("Graceful shutdown connection dropped on port %s (%s); treating as in-progress", port, exc)
-            return "gone"
-        logger.info("Graceful shutdown failed on port %s: %s", port, exc)
-        return "failed"
+    # Try with token first, then without (deps allow missing token on localhost).
+    header_sets: list[dict[str, str]] = [{"X-Desktop-Token": desktop_token}, {}]
+    last = "failed"
+    for headers in header_sets:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/system/shutdown",
+            method="POST",
+            headers=headers,
+            data=b"",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                body = json.load(res)
+                return "ok" if body.get("shutting_down") else "failed"
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                logger.warning("Graceful shutdown refused: recording in progress on port %s", port)
+                return "recording"
+            logger.info("Graceful shutdown HTTP %s on port %s", exc.code, port)
+            last = "failed"
+            continue
+        except Exception as exc:  # noqa: BLE001
+            # Camera release can outlive the HTTP response; a reset/refused often means
+            # the leftover already began exiting.
+            msg = str(exc).lower()
+            if any(token in msg for token in ("reset", "refused", "closed", "timed out", "timeout")):
+                logger.info(
+                    "Graceful shutdown connection dropped on port %s (%s); treating as in-progress",
+                    port,
+                    exc,
+                )
+                return "gone"
+            logger.info("Graceful shutdown failed on port %s: %s", port, exc)
+            last = "failed"
+    return last
 
 
 def _cmdline_of(proc) -> str:
@@ -378,6 +388,63 @@ def _windows_snapshot_opensnap_pids() -> list[int]:
         return []
 
 
+def _pids_from_netstat(port: int) -> list[int]:
+    """Parse ``netstat -ano`` for LISTENING owners of ``port`` (Windows clinic fallback)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import re
+        import subprocess
+
+        completed = subprocess.run(
+            ["netstat", "-ano", "-p", "tcp"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if completed.returncode not in (0, 1):
+            return []
+        # Local address ends with :port; state LISTENING; last column is PID.
+        pattern = re.compile(
+            rf"^\s*TCP\s+\S+:{int(port)}\s+\S+\s+LISTENING\s+(\d+)\s*$",
+            re.IGNORECASE | re.MULTILINE,
+        )
+        pids: list[int] = []
+        seen: set[int] = set()
+        for match in pattern.finditer(completed.stdout or ""):
+            pid = int(match.group(1))
+            if pid and pid not in seen:
+                seen.add(pid)
+                pids.append(pid)
+        return pids
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("netstat PID lookup failed: %s", exc)
+        return []
+
+
+def _pids_to_preserve() -> set[int]:
+    """This process and its parent/children — never kill our own launch tree."""
+    me = os.getpid()
+    preserve = {me}
+    try:
+        import psutil
+
+        proc = psutil.Process(me)
+        parent = proc.ppid()
+        if parent:
+            preserve.add(int(parent))
+        for child in proc.children(recursive=True):
+            try:
+                preserve.add(int(child.pid))
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return preserve
+
+
 def listeners_on_port(port: int) -> list[PortOwner]:
     """Return processes with a LISTEN socket on ``port`` (best-effort)."""
     owners: list[PortOwner] = []
@@ -396,7 +463,11 @@ def listeners_on_port(port: int) -> list[PortOwner]:
     for pid in _pids_from_windows_tcp_table(port):
         _add(pid)
 
-    # 2) psutil global table (may omit PIDs without elevation).
+    # 2) netstat -ano (works when IP Helper ctypes path fails in some EXE builds).
+    for pid in _pids_from_netstat(port):
+        _add(pid)
+
+    # 3) psutil global table (may omit PIDs without elevation).
     try:
         import psutil
 
@@ -412,7 +483,7 @@ def listeners_on_port(port: int) -> list[PortOwner]:
     except ImportError:
         logger.warning("psutil unavailable; using OS fallbacks for port %s owners", port)
 
-    # 3) Per-process connection scan fills gaps when global table hides PIDs.
+    # 4) Per-process connection scan fills gaps when global table hides PIDs.
     for pid in _pids_listening_via_process_scan(port):
         _add(pid)
 
@@ -438,9 +509,14 @@ def _terminate_pid_windows(pid: int) -> bool:
         return False
 
 
-def terminate_pid(pid: int, timeout: float = 4.0) -> bool:
-    """Terminate one process; escalate to kill if it ignores SIGTERM/TerminateProcess."""
-    if pid <= 0 or pid == os.getpid():
+def terminate_pid(pid: int, timeout: float = 4.0, *, trust_health: bool = False) -> bool:
+    """Terminate one process; escalate to kill if it ignores SIGTERM/TerminateProcess.
+
+    When ``trust_health`` is True, ``/api/health`` already proved the listener is
+    OpenSnap — allow killing the port owner even if the image name is opaque
+    (AccessDenied cmdline, generic python.exe, etc.).
+    """
+    if pid <= 0 or pid in _pids_to_preserve():
         return False
 
     name = f"pid-{pid}"
@@ -451,10 +527,15 @@ def terminate_pid(pid: int, timeout: float = 4.0) -> bool:
         proc = psutil.Process(pid)
         name = _name_of(proc) or name
         cmdline = _cmdline_of(proc)
-        if not looks_like_ours(name, cmdline):
+        if not trust_health and not looks_like_ours(name, cmdline):
             logger.error("Refusing to kill non-OpenSnap pid=%s name=%s", pid, name)
             return False
-        logger.warning("Terminating leftover OpenSnap process pid=%s name=%s", pid, name)
+        logger.warning(
+            "Terminating leftover OpenSnap process pid=%s name=%s trust_health=%s",
+            pid,
+            name,
+            trust_health,
+        )
         proc.terminate()
         try:
             proc.wait(timeout=timeout)
@@ -466,17 +547,13 @@ def terminate_pid(pid: int, timeout: float = 4.0) -> bool:
             return True
     except ImportError:
         name = _windows_image_name(pid) or name
-        if not looks_like_ours(name, cmdline):
+        if not trust_health and not looks_like_ours(name, cmdline):
             logger.error("Refusing to kill non-OpenSnap pid=%s name=%s", pid, name)
             return False
         logger.warning("Terminating leftover OpenSnap process pid=%s name=%s (no psutil)", pid, name)
         if _terminate_pid_windows(pid):
             deadline = time.time() + timeout
             while time.time() < deadline:
-                if _windows_image_name(pid) == "":
-                    # Process may still exist under another name; best-effort wait.
-                    break
-                # OpenProcess failure roughly means gone.
                 try:
                     import ctypes
 
@@ -491,7 +568,7 @@ def terminate_pid(pid: int, timeout: float = 4.0) -> bool:
         return False
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not terminate pid=%s via psutil: %s", pid, exc)
-        if looks_like_ours(name, cmdline) or looks_like_ours(_windows_image_name(pid), ""):
+        if trust_health or looks_like_ours(name, cmdline) or looks_like_ours(_windows_image_name(pid), ""):
             return _terminate_pid_windows(pid)
         return False
 
@@ -550,39 +627,61 @@ def reclaim_our_listener(
                 owners=owners,
             )
         if shutdown in ("ok", "gone"):
-            if wait_until_port_free(host, port, timeout=10.0):
+            # Short wait — if camera release hangs, fall through to force-kill.
+            if wait_until_port_free(host, port, timeout=4.0):
                 return ReclaimResult(
                     reclaimed=True,
                     message=f"Previous OpenSnap on port {port} shut down cleanly.",
                     owners=owners,
                 )
 
-    # Build terminate targets: port listeners we identify as ours, plus sibling
-    # OpenSnap processes when health (or only-ours listeners) prove ownership.
-    targets_by_pid: dict[int, PortOwner] = {o.pid: o for o in ours if o.pid != os.getpid()}
+    preserve = _pids_to_preserve()
+
+    # Build terminate targets.
+    # When health proves OpenSnap owns the port, ANY listener PID on that port is
+    # a valid kill target (opaque python.exe / AccessDenied cmdline still counts).
+    targets_by_pid: dict[int, PortOwner] = {}
+    for owner in ours:
+        if owner.pid not in preserve:
+            targets_by_pid[owner.pid] = owner
+    if health_is_ours:
+        for owner in owners:
+            if owner.pid not in preserve:
+                targets_by_pid[owner.pid] = owner
 
     if health_is_ours or ours:
         for pid in _opensnap_process_pids():
-            if pid == os.getpid() or pid in targets_by_pid:
+            if pid in preserve or pid in targets_by_pid:
                 continue
             owner = _owner_from_pid(pid)
             if owner is None:
                 continue
-            if owner.is_ours:
+            if owner.is_ours or health_is_ours:
                 targets_by_pid[pid] = owner
 
     targets = list(targets_by_pid.values())
 
     if not targets and health_is_ours:
-        # Last resort: health proves OpenSnap, but no PID mapped. One more TCP/process refresh.
+        # Refresh every PID source once more (TCP table / netstat / process scan).
         owners = listeners_on_port(port)
-        ours = [o for o in owners if o.is_ours]
-        targets = [o for o in ours if o.pid != os.getpid()]
-        if not targets:
-            for pid in _opensnap_process_pids():
-                owner = _owner_from_pid(pid)
-                if owner and owner.is_ours:
-                    targets.append(owner)
+        for owner in owners:
+            if owner.pid not in preserve:
+                targets_by_pid[owner.pid] = owner
+        for pid in _opensnap_process_pids():
+            if pid in preserve or pid in targets_by_pid:
+                continue
+            owner = _owner_from_pid(pid)
+            if owner is not None:
+                targets_by_pid[pid] = owner
+        # Raw netstat / TCP table PIDs even if owner naming failed.
+        for pid in _pids_from_windows_tcp_table(port) + _pids_from_netstat(port):
+            if pid in preserve or pid in targets_by_pid:
+                continue
+            owner = _owner_from_pid(pid) or PortOwner(
+                pid=pid, name=f"pid-{pid}", cmdline="", is_ours=True
+            )
+            targets_by_pid[pid] = owner
+        targets = list(targets_by_pid.values())
 
     if not targets and health_is_ours:
         return ReclaimResult(
@@ -596,9 +695,11 @@ def reclaim_our_listener(
 
     killed_any = False
     for owner in targets:
-        if owner.pid == os.getpid():
+        if owner.pid in preserve:
             continue
-        killed_any = terminate_pid(owner.pid) or killed_any
+        killed_any = (
+            terminate_pid(owner.pid, trust_health=health_is_ours or owner.is_ours) or killed_any
+        )
 
     if killed_any and wait_until_port_free(host, port, timeout=10.0):
         return ReclaimResult(
@@ -610,21 +711,28 @@ def reclaim_our_listener(
     if not port_is_open(host, port):
         return ReclaimResult(reclaimed=True, message="Port is free.", owners=owners)
 
+    if port_is_open(host, port) and health_is_ours:
+        # Final sweep: kill every discovered port PID + OpenSnap siblings again.
+        sweep_pids = set(_pids_from_windows_tcp_table(port))
+        sweep_pids.update(_pids_from_netstat(port))
+        sweep_pids.update(_opensnap_process_pids())
+        for owner in listeners_on_port(port):
+            sweep_pids.add(owner.pid)
+        sibling_killed = False
+        for pid in sweep_pids:
+            if pid in preserve:
+                continue
+            sibling_killed = terminate_pid(pid, trust_health=True) or sibling_killed
+        if sibling_killed and wait_until_port_free(host, port, timeout=10.0):
+            return ReclaimResult(
+                reclaimed=True,
+                message=f"Reclaimed port {port} from a leftover OpenSnap process.",
+                owners=owners,
+            )
+        if wait_until_port_free(host, port, timeout=2.0):
+            return ReclaimResult(reclaimed=True, message="Port freed after brief wait.", owners=owners)
+
     if not owners and port_is_open(host, port):
-        # Connect succeeds but no LISTEN pid visible — brief race / TIME_WAIT noise.
-        if wait_until_port_free(host, port, timeout=3.0):
-            return ReclaimResult(reclaimed=True, message="Port freed after brief wait.", owners=[])
-        # Health-proven OpenSnap with invisible PID: try sibling kill one more time.
-        if health_is_ours:
-            sibling_killed = False
-            for pid in _opensnap_process_pids():
-                sibling_killed = terminate_pid(pid) or sibling_killed
-            if sibling_killed and wait_until_port_free(host, port, timeout=10.0):
-                return ReclaimResult(
-                    reclaimed=True,
-                    message=f"Reclaimed port {port} from a leftover OpenSnap process.",
-                    owners=owners,
-                )
         return ReclaimResult(
             reclaimed=False,
             message=(
@@ -635,7 +743,6 @@ def reclaim_our_listener(
         )
 
     detail = ", ".join(f"{o.name} (pid {o.pid})" for o in (targets or owners)) or "unknown"
-    # If every remaining owner is ours, keep the Task Manager hint; if foreign mixed in, say so.
     if any(not o.is_ours for o in owners) and not health_is_ours:
         return ReclaimResult(
             reclaimed=False,

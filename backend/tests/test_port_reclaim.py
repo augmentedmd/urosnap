@@ -41,7 +41,9 @@ def test_reclaim_foreign_owner_refuses_kill(monkeypatch):
         ],
     )
     killed: list[int] = []
-    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0: killed.append(pid) or True)
+    monkeypatch.setattr(
+        pr, "terminate_pid", lambda pid, timeout=4.0, trust_health=False: killed.append(pid) or True
+    )
 
     result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
     assert result.reclaimed is False
@@ -96,7 +98,9 @@ def test_reclaim_recording_refuses_force_kill(monkeypatch):
         ],
     )
     killed: list[int] = []
-    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0: killed.append(pid) or True)
+    monkeypatch.setattr(
+        pr, "terminate_pid", lambda pid, timeout=4.0, trust_health=False: killed.append(pid) or True
+    )
     monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=8.0: "recording")
 
     result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
@@ -116,17 +120,50 @@ def test_reclaim_health_ours_terminates_sibling_when_port_pid_hidden(monkeypatch
     monkeypatch.setattr(pr, "listeners_on_port", lambda port: [])
     monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=8.0: "failed")
     monkeypatch.setattr(pr, "_opensnap_process_pids", lambda: [77])
+    monkeypatch.setattr(pr, "_pids_to_preserve", lambda: set())
     monkeypatch.setattr(
         pr,
         "_owner_from_pid",
         lambda pid: pr.PortOwner(pid=pid, name="opensnap.exe", cmdline="", is_ours=True),
     )
-    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0: pid == 77)
+    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0, trust_health=False: pid == 77)
     monkeypatch.setattr(pr, "wait_until_port_free", lambda host, port, timeout=8.0: True)
 
     result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
     assert result.reclaimed is True
     assert "Reclaimed" in result.message
+
+
+def test_reclaim_health_ours_kills_opaque_python_listener(monkeypatch):
+    """Health proves OpenSnap even when the listener looks like generic python.exe."""
+    monkeypatch.setattr(pr, "port_is_open", lambda host, port, timeout=0.25: True)
+    monkeypatch.setattr(
+        pr,
+        "opensnap_health",
+        lambda port, timeout=1.5: {"service": "OpenSnap", "status": "ok"},
+    )
+    monkeypatch.setattr(
+        pr,
+        "listeners_on_port",
+        lambda port: [
+            pr.PortOwner(pid=55, name="python.exe", cmdline="", is_ours=False),
+        ],
+    )
+    monkeypatch.setattr(pr, "request_graceful_shutdown", lambda port, token, timeout=8.0: "failed")
+    monkeypatch.setattr(pr, "_opensnap_process_pids", lambda: [])
+    monkeypatch.setattr(pr, "_pids_to_preserve", lambda: set())
+    killed: list[tuple[int, bool]] = []
+
+    def fake_terminate(pid, timeout=4.0, trust_health=False):
+        killed.append((pid, trust_health))
+        return pid == 55
+
+    monkeypatch.setattr(pr, "terminate_pid", fake_terminate)
+    monkeypatch.setattr(pr, "wait_until_port_free", lambda host, port, timeout=8.0: True)
+
+    result = pr.reclaim_our_listener(8000, desktop_token="tok", service_name="OpenSnap")
+    assert result.reclaimed is True
+    assert killed == [(55, True)]
 
 
 def test_reclaim_ours_via_terminate(monkeypatch):
@@ -145,7 +182,8 @@ def test_reclaim_ours_via_terminate(monkeypatch):
         ],
     )
     monkeypatch.setattr(pr, "_opensnap_process_pids", lambda: [])
-    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0: pid == 99)
+    monkeypatch.setattr(pr, "_pids_to_preserve", lambda: set())
+    monkeypatch.setattr(pr, "terminate_pid", lambda pid, timeout=4.0, trust_health=False: pid == 99)
     monkeypatch.setattr(pr, "wait_until_port_free", lambda host, port, timeout=8.0: True)
 
     result = pr.reclaim_our_listener(8999, desktop_token="tok", service_name="OpenSnap")
