@@ -79,6 +79,13 @@ export function Recording() {
   // Always allow Stop while a take is in progress — never trap the user if status flaps to "error".
   const canStop =
     recording || ((s?.elapsed_sec ?? 0) > 0 && s?.state !== 'stopped' && s?.state !== 'ready')
+  const warningText = (s?.warning ?? '').toLowerCase()
+  const captureRecovering =
+    retryCamera.isPending ||
+    warningText.includes('scrambled') ||
+    warningText.includes('solid flood') ||
+    warningText.includes('reconnecting capture') ||
+    warningText.includes('colors look wrong')
   return (
     <div>
       <PageHeader
@@ -106,7 +113,15 @@ export function Recording() {
       <div className="grid gap-5 xl:grid-cols-[1.4fr_0.8fr]">
         <Card className="overflow-hidden animate-fade-up">
           <div className="relative aspect-video bg-slate-900">
-            <LivePreview sessionId={sessionId} />
+            <LivePreview
+              sessionId={sessionId}
+              recovering={captureRecovering}
+              recoveringLabel={
+                retryCamera.isPending
+                  ? 'Retrying camera…'
+                  : 'Fixing preview colors — reconnecting capture…'
+              }
+            />
             {recording ? (
               <div className="absolute left-4 top-4 flex items-center gap-2 rounded-md bg-red-600 px-3 py-1.5 text-sm font-semibold text-white">
                 <span className="rec-dot h-2.5 w-2.5 rounded-full bg-white" />

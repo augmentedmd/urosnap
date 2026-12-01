@@ -37,7 +37,7 @@ Download + double-click is primary. If the packaged EXE registers `opensnap://` 
 3. **Windows Settings → Privacy & security → Camera** → enable camera access and **Let desktop apps access your camera**.
 4. Close Zoom / Teams / OBS / other apps that may lock the device.
 5. Fully quit via **Quit OpenSnap**, start again, open **New Session** — you should see `Capture device 0 (DirectShow)` (or similar) and it should be selected automatically.
-6. **Scrambled / rainbow preview:** OpenSnap detects obviously corrupt frames, drains stale buffers after open/reconnect, and auto-reopens (optionally flipping MSMF ↔ DirectShow). Prefer **Retry camera** over killing the EXE if auto-recover stalls.
+6. **Scrambled / rainbow / solid-red preview:** OpenSnap detects corrupt frames (including near-solid red/magenta floods), drains stale buffers after open/reconnect, and auto-reopens (flipping MSMF ↔ DirectShow). Prefer **Retry camera** over killing the EXE if auto-recover stalls — Retry clears the bad frame and switches backend without quitting.
 7. **Hardware-only:** if HDMI into the stick is unlocked (dongle “No signal” OSD), reseat HDMI / power the tower. USB unplug/replug is a last resort when Windows itself lost the UVC device.
 
 ## iPhone remote
