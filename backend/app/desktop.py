@@ -318,8 +318,8 @@ def _ensure_port_available(port: int) -> None:
         logger.info("%s", result.message)
         return
 
+    # Raise only — main() shows a single dialog (avoid duplicate MessageBoxes).
     logger.error("%s", result.message.replace("\n\n", " "))
-    _show_error(result.message)
     raise OSError(result.message)
 
 
@@ -356,7 +356,6 @@ def run(host: str | None = None, port: int | None = None, open_browser: bool = T
             "folder sit side by side at the extract location."
         )
         logger.error("UI missing: %s", index)
-        _show_error(message)
         raise OSError(message)
 
     logger.info("Starting OpenSnap on %s (data: %s, ui: %s)", url, settings.data_dir, ui_dir)
@@ -478,7 +477,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except OSError as exc:
         logger.error("Failed to start OpenSnap: %s", exc)
-        _show_error(f"OpenSnap could not start:\n\n{exc}")
+        # One dialog only (startup helpers raise without MessageBox).
+        _show_error(str(exc))
         return 1
     return 0
 

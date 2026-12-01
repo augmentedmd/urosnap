@@ -91,7 +91,8 @@ def test_api_without_ui_reclaims_then_starts(monkeypatch, tmp_path):
     assert calls["run"] == 1
 
 
-def test_ensure_port_shows_foreign_error(monkeypatch):
+def test_ensure_port_raises_without_dialog(monkeypatch):
+    """Helpers raise; main() owns the single MessageBox (clinic saw the dialog twice)."""
     messages: list[str] = []
     monkeypatch.setattr(desktop, "port_is_open", lambda host, port, timeout=0.25: True)
     monkeypatch.setattr(desktop, "_running_opensnap", lambda port: False)
@@ -114,7 +115,25 @@ def test_ensure_port_shows_foreign_error(monkeypatch):
         raise AssertionError("expected OSError")
     except OSError as exc:
         assert "not OpenSnap" in str(exc)
-    assert messages
+    assert messages == []
+
+
+def test_main_shows_port_error_once(monkeypatch):
+    messages: list[str] = []
+    monkeypatch.setattr(
+        desktop,
+        "run",
+        lambda **kwargs: (_ for _ in ()).throw(
+            OSError(
+                "Port 8000 still has an OpenSnap API that did not exit after Quit.\n\n"
+                "End OpenSnap.exe (or the leftover uvicorn) in Task Manager, then try again."
+            )
+        ),
+    )
+    monkeypatch.setattr(desktop, "_show_error", messages.append)
+    assert desktop.main(["--no-browser"]) == 1
+    assert len(messages) == 1
+    assert "OpenSnap API" in messages[0]
 
 
 def test_cleanup_runtime_shuts_down_pipeline(monkeypatch):
