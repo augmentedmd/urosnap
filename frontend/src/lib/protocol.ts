@@ -2,8 +2,8 @@
  * Optional Windows `opensnap://` deep-link helpers.
  *
  * Download + double-click OpenSnap.exe is the primary clinic path. After the
- * EXE (or an IT register script) has registered the protocol, the Cloudflare
- * UI may optionally ask Windows to start the recorder via these URLs.
+ * EXE (or register-opensnap-protocol.ps1) has registered the protocol, the
+ * Cloudflare UI may optionally ask Windows to start the recorder via these URLs.
  */
 
 export const OPENSNAP_PROTOCOL_START = 'opensnap://start'

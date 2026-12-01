@@ -46,13 +46,14 @@ Confirm with `GET /opensnap.json` (`role: ui-shell`, `stores_phi: false`). `GET 
 Use when you want a stable HTTPS bookmark for the SPA (and the Windows download) while the recorder still runs on the clinic PC.
 
 1. Open the Cloudflare Worker URL (main Dashboard). Click **Download Windows package** if the PC does not have the EXE yet.
-2. **Keep the local service running** on the Windows workstation (`OpenSnap.exe`, or `uvicorn` for IT/dev).
-3. Confirm `http://127.0.0.1:8000/api/health` on that PC.
-4. When the browser prompts for **local network / private network** access for the Cloudflare site, choose **Allow**.
-5. In **Settings → Local processing connection**:
+2. **One-time:** run `OpenSnap.exe` once on the capture PC (registers the Windows `opensnap://` protocol). Optionally run `register-opensnap-protocol.ps1` from the zip for an explicit IT step.
+3. **Keep the local service running** on the Windows workstation (`OpenSnap.exe`, or `uvicorn` for IT/dev). On later days you may use the optional **Try opensnap://** control instead of hunting for the EXE.
+4. Confirm `http://127.0.0.1:8000/api/health` on that PC.
+5. When the browser prompts for **local network / private network** access for the Cloudflare site, choose **Allow**.
+6. In **Settings → Local processing connection**:
    - **Local recording service URL** → `http://127.0.0.1:8000` (same PC) or `http://<workstation-lan-ip>:8000`
    - **Public UI base URL** → the Cloudflare Worker URL (used inside iPhone QR links)
-6. Click **Test connection**, then **Save connection**.
+7. Click **Test connection**, then **Save connection**.
 
 `opensnap://` deep-link controls on the UI are **optional** after EXE install; download + double-click remains the primary clinic path.
 

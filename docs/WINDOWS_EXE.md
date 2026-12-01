@@ -28,7 +28,7 @@ Optional: you may also bookmark the Cloudflare-hosted **UI shell** while still r
 
 ### Optional `opensnap://` deep-link
 
-Download + double-click is primary. If the packaged EXE registers `opensnap://` (or IT runs a register script), the Cloudflare UI can optionally offer **Try opensnap:// start**. Ignore that control if the browser has no handler — re-download and run the EXE instead.
+A webpage cannot start Windows programs by itself. Download + double-click is primary. On first launch, `OpenSnap.exe` registers a per-user URL protocol (`opensnap://start` / `opensnap://open`). IT can also run `register-opensnap-protocol.ps1` (bundled next to the EXE) or `OpenSnap.exe --register-protocol`. After that, the Cloudflare UI can optionally offer **Try opensnap://**. Ignore that control if the browser has no handler — re-download and run the EXE instead.
 
 ### If the app says “Synthetic pattern” / camera not found
 
