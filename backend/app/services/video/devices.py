@@ -210,6 +210,14 @@ def frame_looks_corrupt(
     ):
         return True
 
+    # Monochrome / low-chroma venetian-blind scanlines (clinic screenshot after reclaim):
+    # strong row-to-row flicker with almost no column variation. Colorful banding above
+    # already covers neon floods; this catches grayscale HDMI/UVC stride garbage that
+    # still passes frame_has_signal and was previously treated as a usable preview.
+    band_ratio = row_mad / max(col_mad, 0.05)
+    if row_mad >= 12.0 and col_mad <= 3.5 and band_ratio >= 8.0:
+        return True
+
     # --- High-frequency rainbow static (#34 path) ---
     if neighbor_mad < min_neighbor_mad:
         return False

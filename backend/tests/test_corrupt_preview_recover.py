@@ -77,6 +77,30 @@ def test_frame_looks_corrupt_flags_solid_red_magenta_bands():
     assert devices.frame_looks_corrupt(solid)
 
 
+def _mono_scanlines(h: int = 240, w: int = 320) -> np.ndarray:
+    """Clinic venetian-blind preview: low-chroma content with periodic black rows."""
+    # Bright enough mid-gray field + white glyph so mean/std pass frame_has_signal
+    # (matches the clinic screenshot that stayed up because signal checks passed).
+    frame = np.full((h, w, 3), 110, dtype=np.uint8)
+    yy, xx = np.ogrid[:h, :w]
+    circle = (xx - w // 2) ** 2 + (yy - h // 2) ** 2 <= (min(h, w) // 3) ** 2
+    frame[circle] = (230, 230, 230)
+    # Horizontal black scanlines (period 7 so ::8 signal sampling is not all-black).
+    for y0 in range(0, h, 7):
+        frame[y0 : y0 + 2, :] = 0
+    return frame
+
+
+def test_frame_looks_corrupt_flags_monochrome_scanlines():
+    """Regression: grayscale HDMI/UVC scanlines passed signal checks and stayed on screen."""
+    bad = _mono_scanlines()
+    assert devices.frame_has_signal(bad), "scanlines still look like signal to mean/std"
+    assert devices.frame_looks_corrupt(bad)
+    assert not devices.frame_is_usable(bad)
+    # Real soft scope must not trip the scanline ratio.
+    assert not devices.frame_looks_corrupt(_soft_scope())
+
+
 def test_frame_is_usable_requires_signal_and_sane():
     assert devices.frame_is_usable(_soft_scope())
     assert not devices.frame_is_usable(_rainbow_static())
