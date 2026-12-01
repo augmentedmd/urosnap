@@ -38,10 +38,13 @@ hiddenimports = [
     "uvicorn.lifespan.on",
     "app.main",
     "app.desktop",
+    "app.services.port_reclaim",
+    # Lazy-imported inside port_reclaim; without this the EXE cannot find leftover PIDs.
+    "psutil",
     "cv2",
 ]
 
-for pkg in ("uvicorn", "reportlab", "cv2"):
+for pkg in ("uvicorn", "reportlab", "cv2", "psutil"):
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
         datas += pkg_datas

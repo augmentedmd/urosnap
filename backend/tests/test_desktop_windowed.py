@@ -18,17 +18,36 @@ def test_windowed_exe_logs_to_file(tmp_path, monkeypatch):
         sys.stdout.close()
 
 
-def test_second_launch_opens_existing_instance(monkeypatch):
-    opened: list[str] = []
+def test_second_launch_reclaims_then_starts(monkeypatch, tmp_path):
+    """Double-click while a prior OpenSnap is up must reclaim and start fresh — no dialog."""
+    calls = {"reclaim": 0, "run": 0, "errors": []}
+
     monkeypatch.setattr(desktop, "_running_opensnap", lambda port: True)
     monkeypatch.setattr(desktop, "_ui_is_served", lambda port: True)
-    monkeypatch.setattr(desktop.webbrowser, "open", opened.append)
     monkeypatch.setattr(desktop, "_install_exit_handlers", lambda: None)
+    monkeypatch.setattr(desktop, "_show_error", calls["errors"].append)
+    monkeypatch.setattr(desktop, "port_is_open", lambda host, port, timeout=0.25: True)
+
+    def fake_ensure(port):
+        calls["reclaim"] += 1
+
+    monkeypatch.setattr(desktop, "_ensure_port_available", fake_ensure)
+
+    index = tmp_path / "frontend" / "dist" / "index.html"
+    index.parent.mkdir(parents=True)
+    index.write_text("<html></html>", encoding="utf-8")
+    monkeypatch.setattr("app.paths.frontend_dist_dir", lambda: index.parent)
     monkeypatch.setattr(
-        desktop.uvicorn.Server, "run", lambda self: (_ for _ in ()).throw(AssertionError("started twice"))
+        desktop.uvicorn.Server,
+        "run",
+        lambda self: calls.__setitem__("run", calls["run"] + 1),
     )
-    desktop.run(port=8999)
-    assert opened == ["http://127.0.0.1:8999"]
+    monkeypatch.setattr(desktop, "_cleanup_runtime", lambda reason="exit": None)
+
+    desktop.run(port=8999, open_browser=False)
+    assert calls["reclaim"] == 1
+    assert calls["run"] == 1
+    assert calls["errors"] == []
 
 
 def test_api_without_ui_reclaims_then_starts(monkeypatch, tmp_path):

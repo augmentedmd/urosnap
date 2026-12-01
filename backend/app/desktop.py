@@ -4,7 +4,9 @@ Starts the local recording service and opens the UI in the default browser.
 No Cloudflare, no git clone, no manual uvicorn for end users.
 
 Clinic reliability:
-- Reclaims port 8000 when a leftover OpenSnap/ours process still holds it.
+- On every launch, reclaims port 8000 when a prior OpenSnap/ours process still
+  holds it (graceful Quit, then Windows PID terminate) and continues startup
+  without a dialog. Foreign owners still get a clear error dialog.
 - Registers atexit / signal / Windows end-session handlers so unclean closes
   (Task Manager End task, logoff, kill) still release capture when the OS
   allows clean teardown; next cold start recovers leftovers via reclaim.
@@ -275,15 +277,17 @@ def _install_windows_close_handlers() -> None:
 
 
 def _ensure_port_available(port: int) -> None:
-    """Reclaim our stale listener if needed; raise with a clear message for foreign owners."""
+    """Reclaim our leftover/prior listener if needed; dialog only for foreign owners / hard failures."""
     settings = get_settings()
 
     if not port_is_open("127.0.0.1", port):
         return
 
-    # Healthy twin is handled by run() before this is called.
-    if _running_opensnap(port) and not _ui_is_served(port):
-        logger.warning("OpenSnap API without UI on port %s; reclaiming", port)
+    if _running_opensnap(port):
+        if _ui_is_served(port):
+            logger.info("Prior OpenSnap still on port %s; reclaiming so this launch can start", port)
+        else:
+            logger.warning("OpenSnap API without UI on port %s; reclaiming", port)
 
     result = reclaim_our_listener(
         port,
@@ -319,12 +323,8 @@ def run(host: str | None = None, port: int | None = None, open_browser: bool = T
     _cleanup_done = False
     _install_exit_handlers()
 
-    if _running_opensnap(port) and _ui_is_served(port):
-        logger.info("OpenSnap is already running on %s; opening it", url)
-        if open_browser:
-            webbrowser.open(url)
-        return
-
+    # Always reclaim our prior listener so a double-click starts a fresh instance.
+    # Foreign owners still get a dialog; active recording refuses reclaim without force-kill.
     _ensure_port_available(port)
 
     ui_dir = frontend_dist_dir()
