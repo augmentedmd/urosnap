@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { serviceUrl } from '@/lib/runtime'
 
 type Props = {
-  sessionId: string
+  sessionId?: string
+  /** Override the polled JPEG path (Dashboard session-less camera check). */
+  previewPath?: string
   className?: string
   alt?: string
   /** When true, dim the last frame and show a reconnect banner (scrambled/flood recover). */
@@ -19,11 +21,14 @@ type Props = {
  */
 export function LivePreview({
   sessionId,
+  previewPath,
   className,
   alt = 'Live endoscopy preview',
   recovering = false,
   recoveringLabel = 'Reconnecting capture…',
 }: Props) {
+  const framePath =
+    previewPath ?? (sessionId ? `/api/sessions/${sessionId}/preview.jpg` : '/api/capture/preview.jpg')
   const [src, setSrc] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const blobRef = useRef<string | null>(null)
@@ -42,7 +47,7 @@ export function LivePreview({
     const tick = async () => {
       try {
         const res = await fetch(
-          serviceUrl(`/api/sessions/${sessionId}/preview.jpg?t=${Date.now()}`),
+          serviceUrl(`${framePath}?t=${Date.now()}`),
           {
             headers: { 'X-Desktop-Token': 'local-desktop-dev-token' },
             cache: 'no-store',
@@ -80,7 +85,7 @@ export function LivePreview({
       if (timer) window.clearTimeout(timer)
       revoke()
     }
-  }, [sessionId])
+  }, [framePath])
 
   return (
     <div className={`relative h-full w-full bg-slate-900 ${className ?? ''}`}>

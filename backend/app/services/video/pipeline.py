@@ -14,6 +14,7 @@ import numpy as np
 
 from app.schemas.api import CaptureStatus
 from app.services.video.devices import (
+    camera_index_from_device_id,
     frame_has_signal,
     frame_is_uniform_black,
     frame_looks_corrupt,
@@ -25,10 +26,14 @@ from app.services.video.devices import (
     rotate_backend_preference,
 )
 
-# After the camera is open, keep retrying if frames stay unlocked this long (no HDMI lock).
-CAMERA_BLACK_RETRY_SEC = 2.0
+# After the camera is open, keep the handle this long while HDMI locks.
+# Cold reopen after idle / USB sleep / server restart often needs several seconds;
+# releasing at 2s restarted the lock timer and later captures never got a picture.
+CAMERA_BLACK_RETRY_SEC = 8.0
 # Capture-card "No signal" OSDs are informative — reopen less often so we do not thrash EDID.
 CAMERA_OSD_RETRY_SEC = 8.0
+# Identical camera frames for this long usually mean a stalled USB/HDMI handle.
+CAMERA_FROZEN_RETRY_SEC = 5.0
 # Consecutive scrambled/flood frames before release + reopen (wrong pixfmt / stale buffer).
 # Keep low — clinic solid-red floods should recover within ~1–2 preview frames.
 CAMERA_CORRUPT_BAD_FRAMES = 2
@@ -114,6 +119,8 @@ class VideoPipeline:
         self._synthetic_t0 = time.monotonic()
         self._thread_started_at: float = 0.0
         self._last_preview_interest_mono: float = time.monotonic()
+        self._last_camera_fingerprint: Optional[bytes] = None
+        self._camera_frozen_since: Optional[float] = None
 
     def set_snapshot_callback(self, callback: SnapshotCallback) -> None:
         self._snapshot_callback = callback
@@ -403,12 +410,18 @@ class VideoPipeline:
         self._stop_event.set()
         thread = self._thread
         if thread and thread.is_alive():
-            # Release lock while joining
+            # Release lock while joining. Camera open/warmup can exceed 3s; starting a
+            # second thread while the first still holds the exclusive handle blanks preview.
             self._lock.release()
             try:
-                thread.join(timeout=3)
+                thread.join(timeout=12)
             finally:
                 self._lock.acquire()
+        if thread is not None and thread.is_alive():
+            self._state.warning = (
+                "Capture device is still closing; wait a moment, then tap Retry camera."
+            )
+            return
         self._start_acquisition_unlocked()
 
     def _open_video_writer(
@@ -475,6 +488,9 @@ class VideoPipeline:
         camera_black_since: Optional[float] = None
         corrupt_streak = 0
         idle_stopped = False
+        frozen_since: Optional[float] = None
+        last_fingerprint: Optional[bytes] = None
+        saw_changing_camera_frames = False
 
         try:
             while not self._stop_event.is_set():
@@ -598,7 +614,42 @@ class VideoPipeline:
                 elif source_type == "camera":
                     camera_black_since = None
                     corrupt_streak = 0
-                    camera_frame_ok = True
+                    fingerprint = None
+                    try:
+                        fingerprint = frame[::16, ::16].tobytes()
+                    except Exception:  # noqa: BLE001
+                        fingerprint = None
+                    if fingerprint is not None and fingerprint == last_fingerprint:
+                        if frozen_since is None:
+                            frozen_since = time.monotonic()
+                        elif (
+                            saw_changing_camera_frames
+                            and time.monotonic() - frozen_since >= CAMERA_FROZEN_RETRY_SEC
+                        ):
+                            # Live picture froze after it had been updating — typical USB
+                            # stall after the software sat idle with the handle open.
+                            release_capture(cap)
+                            cap = None
+                            source_type = "synthetic"
+                            frozen_since = None
+                            last_fingerprint = None
+                            saw_changing_camera_frames = False
+                            next_camera_retry = time.monotonic() + 0.3
+                            with self._lock:
+                                self._state.connected = True
+                                self._state.warning = (
+                                    "Camera stopped updating; reconnecting capture. "
+                                    "Tap Retry camera if it does not come back."
+                                )
+                            frame = self._read_frame(None, "synthetic", width, height)
+                        else:
+                            camera_frame_ok = True
+                    else:
+                        if last_fingerprint is not None and fingerprint != last_fingerprint:
+                            saw_changing_camera_frames = True
+                        frozen_since = None
+                        last_fingerprint = fingerprint
+                        camera_frame_ok = True
 
                 if camera_frame_ok:
                     with self._lock:
@@ -695,6 +746,9 @@ class VideoPipeline:
                             source_type = "camera"
                             camera_black_since = None
                             corrupt_streak = 0
+                            frozen_since = None
+                            last_fingerprint = None
+                            saw_changing_camera_frames = False
                             ok2, jpeg2 = cv2.imencode(
                                 ".jpg", probe, [int(cv2.IMWRITE_JPEG_QUALITY), 75]
                             )
@@ -713,10 +767,20 @@ class VideoPipeline:
                             with self._lock:
                                 self._state.warning = _CORRUPT_WARNING
                         elif probe is not None:
-                            # Opened but still unlocked (black / capture OSD) — release and retry.
-                            release_capture(candidate)
-                            next_camera_retry = time.monotonic() + 0.75
+                            # Frames are arriving but HDMI has not locked yet — keep this
+                            # handle open so the stick can finish locking. Releasing here
+                            # restarted the lock timer after idle / USB sleep / restart.
+                            release_capture(cap)
+                            cap = candidate
+                            source_type = "camera"
+                            camera_black_since = time.monotonic()
+                            corrupt_streak = 0
+                            frozen_since = None
+                            last_fingerprint = None
+                            saw_changing_camera_frames = False
                             with self._lock:
+                                self._state.connected = True
+                                self._state.error = None
                                 self._state.warning = _NO_HDMI_WARNING
                         else:
                             release_capture(candidate)
@@ -726,10 +790,22 @@ class VideoPipeline:
                                     "Tap Retry camera if this persists."
                                 )
                     except Exception as exc:  # noqa: BLE001
-                        with self._lock:
-                            self._state.warning = (
-                                f"Waiting for camera ({exc}). Tap Retry camera if needed."
-                            )
+                        fallback = self._open_camera_fallback(device_id, resolution)
+                        if fallback is not None:
+                            release_capture(cap)
+                            cap = fallback
+                            source_type = "camera"
+                            camera_black_since = time.monotonic()
+                            corrupt_streak = 0
+                            device_id = self._config.device_id
+                            with self._lock:
+                                self._state.connected = True
+                                self._state.warning = "Opening capture device…"
+                        else:
+                            with self._lock:
+                                self._state.warning = (
+                                    f"Waiting for camera ({exc}). Tap Retry camera if needed."
+                                )
                 elif (
                     frames_published >= 1
                     and wanted_source == "file"
@@ -760,6 +836,21 @@ class VideoPipeline:
                         self._latest_frame = None
             release_capture(cap)
             cap = None
+
+    def _open_camera_fallback(self, device_id: Optional[str], resolution: str):
+        """If the configured index vanished after USB sleep, try the other slots."""
+        preferred = camera_index_from_device_id(device_id)
+        for index in range(4):
+            if index == preferred:
+                continue
+            try:
+                candidate = open_capture_quick(f"camera:{index}", resolution)
+            except Exception:  # noqa: BLE001
+                continue
+            with self._lock:
+                self._config.device_id = f"camera:{index}"
+            return candidate
+        return None
 
     def _read_frame(
         self,
