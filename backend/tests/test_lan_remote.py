@@ -35,6 +35,7 @@ def test_lan_devices_limited_to_remote_paths():
     assert lan_path_allowed("/api/remote/command")
     assert not lan_path_allowed("/api/sessions")
     assert not lan_path_allowed("/api/sessions/abc/preview.jpg")
+    assert not lan_path_allowed("/api/capture/preview.jpg")
     assert not lan_path_allowed("/api/settings")
     assert not lan_path_allowed("/api/pairing/revoke")
     assert not lan_path_allowed("/docs")

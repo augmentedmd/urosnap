@@ -26,7 +26,9 @@ COMMON_FPS = [5, 10, 15, 24, 30, 60]
 
 _device_cache: list[CaptureDevice] | None = None
 _device_cache_at = 0.0
-_DEVICE_CACHE_TTL_SEC = 30.0
+# Dashboard /api/health polls every few seconds. Re-opening the USB stick on a
+# short TTL wears HDMI-to-USB capture devices and drops HDMI lock between cases.
+_DEVICE_CACHE_TTL_SEC = 600.0
 # Last known camera rows — kept even when we skip probing during acquisition.
 _last_cameras: list[CaptureDevice] = []
 # Remember which backend successfully opened each camera index.
@@ -327,6 +329,21 @@ def drain_until_stable(
     return None if require_signal else last_good
 
 
+def keep_open_after_warmup(cap: cv2.VideoCapture) -> bool:
+    """True when this handle should stay open for the live capture loop.
+
+    Prefer a short streak of locked, non-corrupt frames. HDMI-to-USB sticks often
+    need several seconds after a cold reopen (idle between cases, server restart,
+    USB sleep) before the input locks. Releasing during that window resets the
+    lock timer, so a later capture never gets a live picture. If the device is
+    delivering frames at all, keep the handle and let the pipeline wait for lock.
+    """
+    if drain_until_stable(cap, tries=36, delay=0.04, stable_needed=3) is not None:
+        return True
+    warmed = _warm_read(cap, tries=10, delay=0.04, require_signal=False)
+    return warmed is not None
+
+
 def _probe_camera(index: int, backend: int, backend_name: str) -> Optional[CaptureDevice]:
     for cap in _open_attempts(index, backend):
         try:
@@ -417,18 +434,17 @@ def list_capture_devices(max_index: int = 8, *, force: bool = False) -> list[Cap
         ]
         return rows
 
-    # Never steal the camera while acquisition owns it. Return cached / last-known
-    # cameras so the UI does not falsely say "camera not detected".
-    if not force:
-        try:
-            from app.services.video.pipeline import get_video_pipeline
+    # Never steal the camera while acquisition owns it — even force=True.
+    # Probe opens a second exclusive handle; DirectShow then delivers no frames.
+    try:
+        from app.services.video.pipeline import get_video_pipeline
 
-            if get_video_pipeline().is_acquiring():
-                if _device_cache is not None:
-                    return list(_device_cache)
-                return _base_devices() + list(_last_cameras)
-        except Exception:  # noqa: BLE001
-            pass
+        if get_video_pipeline().is_acquiring():
+            if _device_cache is not None:
+                return list(_device_cache)
+            return _base_devices() + list(_last_cameras)
+    except Exception:  # noqa: BLE001
+        pass
 
     devices: list[CaptureDevice] = _base_devices()
 
@@ -509,11 +525,11 @@ def open_capture(
                     release_capture(cap)
                     last_error = f"{backend_name} could not open index {index}"
                     continue
-                # Drain until a stable non-black, non-scrambled frame (stale buffers after reopen).
-                if drain_until_stable(cap, tries=40, delay=0.05, stable_needed=3) is None:
+                # Keep the handle if frames arrive, even when HDMI has not locked yet.
+                if not keep_open_after_warmup(cap):
                     release_capture(cap)
                     last_error = (
-                        f"{backend_name} opened index {index} but produced no stable video signal"
+                        f"{backend_name} opened index {index} but delivered no frames"
                     )
                     continue
                 _index_backends[index] = backend
@@ -560,11 +576,11 @@ def open_capture_quick(
                     continue
                 # Do not force a resolution: renegotiating format right after open can make
                 # DirectShow stop delivering frames. The pipeline resizes frames instead.
-                # Drain past black/OSD/scrambled leading frames until HDMI lock looks stable.
-                if drain_until_stable(cap, tries=36, delay=0.04, stable_needed=3) is None:
+                # Keep streaming through a cold HDMI lock instead of aborting after ~1.4s.
+                if not keep_open_after_warmup(cap):
                     release_capture(cap)
                     last_error = (
-                        f"{backend_name} opened index {index} but produced no stable video signal"
+                        f"{backend_name} opened index {index} but delivered no frames"
                     )
                     continue
                 _index_backends[index] = backend

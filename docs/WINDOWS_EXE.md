@@ -32,7 +32,7 @@ A webpage cannot start Windows programs by itself. Download + double-click is pr
 
 ### If the app says “Synthetic pattern” / camera not found
 
-1. On **New Session** or **Active Recording**, tap **Retry camera** — OpenSnap releases and reopens the DirectShow/MSMF handle without unplugging USB.
+1. On the **Dashboard**, press the **Capture device** card to open a live preview and confirm a picture before starting a session. On **New Session** or **Active Recording**, tap **Retry camera** — OpenSnap releases and reopens the DirectShow/MSMF handle without unplugging USB. After the software sits idle between cases, the stick is kept open long enough for HDMI to lock again.
 2. Confirm the HDMI-to-USB device (or webcam) appears under **Device Manager → Cameras**.
 3. **Windows Settings → Privacy & security → Camera** → enable camera access and **Let desktop apps access your camera**.
 4. Close Zoom / Teams / OBS / other apps that may lock the device.
