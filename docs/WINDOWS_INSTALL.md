@@ -2,7 +2,7 @@
 
 ## Overview
 
-OpenSnap runs as a local recording service on the Windows computer attached to the HDMI-to-USB capture device. The desktop UI is a browser app served by that service. The iPhone remote reaches the same service over the clinic LAN using HTTPS.
+OpenSnap runs as a local recording service on the Windows computer attached to the HDMI-to-USB capture device. The desktop UI is a browser app served by that service. The service binds **127.0.0.1** only.
 
 ## Prerequisites
 
@@ -45,7 +45,7 @@ npm run build
 ```powershell
 cd ..\backend
 .\.venv\Scripts\Activate.ps1
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 7. Open Edge/Chrome to `http://localhost:8000`.
@@ -57,7 +57,7 @@ Prototype options:
 1. **Task Scheduler** — create a task at user logon that runs:
 
 ```
-C:\OpenSnap\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+C:\OpenSnap\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Working directory: `C:\OpenSnap\backend`.
@@ -79,9 +79,9 @@ Simulation mode (synthetic pattern / sample video / webcam) can be used without 
 
 ### “No signal” / QR code on the live preview
 
-If LivePreview shows a mostly black screen with a QR code, “more information”, “No signal, Waiting…”, and rx/tx counters, that image is the **HDMI-to-USB capture dongle’s own OSD**, not OpenSnap UI and not the iPhone remote pairing QR.
+If LivePreview shows a mostly black screen with a QR code, “more information”, “No signal, Waiting…”, and rx/tx counters, that image is the **HDMI-to-USB capture dongle’s own OSD**, not OpenSnap UI.
 
-It means OpenSnap opened the USB capture device successfully, but the dongle has **no locked HDMI input**. Video never travels over the phone remote — only HDMI → capture stick → PC.
+It means OpenSnap opened the USB capture device successfully, but the dongle has **no locked HDMI input**. Video comes from HDMI → capture stick → PC.
 
 Recovery checklist:
 
@@ -93,26 +93,10 @@ Recovery checklist:
 6. If LivePreview shows **multicolored scrambled / rainbow static**, OpenSnap will auto-release and reopen the capture device (and may switch DirectShow ↔ Media Foundation). Tap **Retry camera** if it does not clear within a couple of seconds; a full app restart should not be required.
 7. Unplug the capture stick USB for 5 seconds, replug into a USB 3 port directly on the PC (avoid unpowered hubs), then start a new session — **hardware-only last resort** when Windows lost the UVC device.
 8. If the source uses HDCP-only output, use a non-HDCP / specialty output or an approved splitter — many UVC sticks will stay on “No signal” under HDCP.
-9. Distinguish QRs: Recording page “iPhone remote” QR pairs the phone for **buttons only**; the preview OSD QR is the dongle saying HDMI is unlocked.
 
-## iPhone remote networking
+## Network
 
-The phone cannot reach `localhost` on the Windows PC. Use the PC’s LAN IP, e.g. `https://192.168.x.x:8000/remote/<token>`.
-
-### HTTPS (required for clinical prototype hardening)
-
-1. Obtain an institution-approved certificate for the workstation name or use an IT-approved local CA.
-2. Terminate TLS with a reverse proxy (IIS / Caddy / nginx) or uvicorn SSL options.
-3. Open Windows Firewall for the service port **only** on the approved clinic network profile.
-4. Do not expose the service to the public internet.
-
-### Certificate / firewall checklist
-
-- [ ] TLS certificate installed and trusted on clinic iPhones
-- [ ] Firewall allows inbound 443/8000 from clinic WLAN/VLAN only
-- [ ] mDNS/hostname documented for physicians
-- [ ] Pairing TTL reviewed with security team
-- [ ] Workstation confirmation / additional auth policy decided for production
+The recording service is loopback-only (`127.0.0.1:8000`). Other computers and phones on the clinic LAN should not be able to reach it. Do not bind `0.0.0.0` or open a firewall hole for port 8000.
 
 ## Storage
 

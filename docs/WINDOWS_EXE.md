@@ -40,15 +40,9 @@ A webpage cannot start Windows programs by itself. Download + double-click is pr
 6. **Scrambled / rainbow / solid-red / scanline preview:** OpenSnap detects corrupt frames (including near-solid red/magenta floods and monochrome horizontal “venetian blind” scanlines), drains stale buffers after open/reconnect, and auto-reopens (flipping MSMF ↔ DirectShow). Prefer **Retry camera** over killing the EXE if auto-recover stalls — Retry clears the bad frame and switches backend without quitting.
 7. **Hardware-only:** if HDMI into the stick is unlocked (dongle “No signal” OSD), reseat HDMI / power the tower. USB unplug/replug is a last resort when Windows itself lost the UVC device.
 
-## iPhone remote
+## Local bind
 
-By default the EXE binds **127.0.0.1** only. To allow a phone on the clinic LAN:
-
-```text
-OpenSnap.exe --lan
-```
-
-Then set the phone / QR service URL to `http://<PC-LAN-IP>:8000`.
+`OpenSnap.exe` binds **127.0.0.1:8000** only. The browser on this PC (local UI or the Cloudflare shell) talks to that loopback address. The recording service is not reachable from other devices on the clinic LAN.
 
 ## FFmpeg (recommended)
 

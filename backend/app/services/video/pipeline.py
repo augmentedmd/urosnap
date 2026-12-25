@@ -43,7 +43,7 @@ CAMERA_CORRUPT_REOPEN_DELAY_SEC = 0.2
 _NO_HDMI_WARNING = (
     "Capture card has no HDMI signal (dongle OSD / black field). "
     "Check tower power, HDMI cable/port, and that New Session selected the USB "
-    "capture device — the phone-remote QR does not carry video."
+    "capture device. Video comes from HDMI, not from another app."
 )
 
 _CORRUPT_WARNING = (
@@ -93,7 +93,6 @@ class PipelineState:
     error: Optional[str] = None
     connected: bool = False
     last_frame_ts: Optional[float] = None
-    remote_connected: bool = False
     last_snapshots: list[dict] = field(default_factory=list)
 
 
@@ -175,12 +174,6 @@ class VideoPipeline:
     def update_snapshot_interval(self, interval_sec: float) -> None:
         with self._lock:
             self._config.snapshot_interval_sec = interval_sec
-
-    def set_remote_connected(self, connected: bool) -> None:
-        with self._lock:
-            self._state.remote_connected = connected
-            if connected:
-                self._last_preview_interest_mono = time.monotonic()
 
     def start_recording(self) -> tuple[bool, str]:
         with self._lock:
@@ -300,7 +293,6 @@ class VideoPipeline:
                 "automatic_snapshot_count": self._state.automatic_snapshot_count,
                 "warning": self._state.warning,
                 "error": self._state.error,
-                "remote_connected": self._state.remote_connected,
                 "last_snapshots": list(self._state.last_snapshots),
                 "temp_video_path": str(self._temp_video_path) if self._temp_video_path else None,
                 "final_video_path": str(self._final_video_path) if self._final_video_path else None,
@@ -378,7 +370,6 @@ class VideoPipeline:
             self._state.frames_written = 0
             self._state.warning = None
             self._state.error = None
-            self._state.remote_connected = False
             self._last_preview_interest_mono = time.monotonic()
             # Allow acquisition thread to be started again after shutdown/tests
             self._stop_event = threading.Event()
@@ -497,23 +488,17 @@ class VideoPipeline:
                 now = time.monotonic()
                 with self._lock:
                     recording = self._state.recording
-                    remote_connected = self._state.remote_connected
                     idle_timeout = max(1.0, float(self._config.preview_idle_timeout_sec))
                     last_interest = self._last_preview_interest_mono
                     interval = self._acquisition_interval_sec()
 
-                if (
-                    not recording
-                    and not remote_connected
-                    and (now - last_interest) >= idle_timeout
-                ):
+                if not recording and (now - last_interest) >= idle_timeout:
                     # Re-check under the lock: a preview poll may have touched interest
                     # after we sampled it. Exiting anyway would leave acquisition dead
                     # until the next remount/configure.
                     with self._lock:
                         still_idle = (
                             not self._state.recording
-                            and not self._state.remote_connected
                             and (time.monotonic() - self._last_preview_interest_mono)
                             >= idle_timeout
                         )

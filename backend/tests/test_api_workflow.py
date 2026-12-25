@@ -284,41 +284,10 @@ def test_end_to_end_simulated_workflow(client):
     assert "session_" in Path(session["storage_path"]).name
     assert "Synthetic" not in Path(session["storage_path"]).name
 
-    # Pairing QR
-    pair = client.post(f"/api/sessions/{sid}/pairing")
-    assert pair.status_code == 200
-    token = pair.json()["token"]
-    assert "TEST-MRN" not in pair.json()["pairing_url"]
-
-    claim = client.post("/api/pairing/claim", json={"token": token, "controller_id": "phone-1"})
-    assert claim.status_code == 200
-    access = claim.json()["access_token"]
-
-    # Unauthorized remote without token
-    bad = client.post(
-        "/api/remote/command",
-        json={"command_id": "cmd_bad_0001", "action": "start"},
-    )
-    assert bad.status_code == 401
-
-    # Start via remote
-    start = client.post(
-        "/api/remote/command",
-        headers={"Authorization": f"Bearer {access}"},
-        json={"command_id": "cmd_start_0001", "action": "start"},
-    )
+    # Start recording from the desktop UI
+    start = client.post(f"/api/sessions/{sid}/recording/start")
     assert start.status_code == 200
-    assert start.json()["success"] is True
-    assert start.json()["status"]["state"] == "recording"
-
-    # Duplicate command ignored
-    dup = client.post(
-        "/api/remote/command",
-        headers={"Authorization": f"Bearer {access}"},
-        json={"command_id": "cmd_start_0001", "action": "start"},
-    )
-    assert dup.status_code == 200
-    assert "Duplicate" in dup.json()["message"]
+    assert start.json()["state"] == "recording"
 
     # Wait for automatic snapshots
     time.sleep(2.5)
@@ -326,15 +295,6 @@ def test_end_to_end_simulated_workflow(client):
     assert snaps.status_code == 200
     auto_count = len(snaps.json())
     assert auto_count >= 1
-
-    # Manual snapshot via remote
-    man = client.post(
-        "/api/remote/command",
-        headers={"Authorization": f"Bearer {access}"},
-        json={"command_id": "cmd_snap_0001", "action": "snapshot"},
-    )
-    assert man.status_code == 200
-    assert man.json()["success"] is True
 
     # Change snapshot interval during recording
     patch = client.patch(f"/api/sessions/{sid}", json={"snapshot_interval_sec": 2.0})
@@ -347,19 +307,9 @@ def test_end_to_end_simulated_workflow(client):
     assert desk_snap.json()["capture_type"] == "manual"
 
     # Stop recording
-    stop = client.post(
-        "/api/remote/command",
-        headers={"Authorization": f"Bearer {access}"},
-        json={"command_id": "cmd_stop_0001", "action": "stop"},
-    )
+    stop = client.post(f"/api/sessions/{sid}/recording/stop")
     assert stop.status_code == 200
-    assert stop.json()["success"] is True
-    assert stop.json()["status"]["state"] == "stopped"
-
-    # Simulate phone disconnect — status endpoint fails after revoke, recording already stopped
-    # but ensure revoke works and recording was independent (already stopped above)
-    revoke = client.post(f"/api/pairing/revoke?session_id={sid}")
-    assert revoke.status_code == 200
+    assert stop.json()["state"] == "stopped"
 
     # Gallery select / reorder
     snaps = client.get(f"/api/sessions/{sid}/snapshots").json()
@@ -420,30 +370,6 @@ def test_end_to_end_simulated_workflow(client):
     assert report2.json()["version"] == 2
     versions = client.get(f"/api/sessions/{sid}/reports").json()
     assert len(versions) == 2
-
-
-def test_pairing_expiration_and_unauthorized(client):
-    from datetime import datetime, timedelta
-
-    from app.database import SessionLocal
-    from app.models.entities import PairingSession
-    from app.services.pairing import _hash_token
-
-    res = client.post("/api/sessions", json=_session_payload())
-    sid = res.json()["public_id"]
-    pair = client.post(f"/api/sessions/{sid}/pairing").json()
-    token = pair["token"]
-
-    db = SessionLocal()
-    try:
-        row = db.query(PairingSession).filter(PairingSession.token_hash == _hash_token(token)).one()
-        row.expires_at = datetime.utcnow() - timedelta(seconds=5)
-        db.commit()
-    finally:
-        db.close()
-
-    claim = client.post("/api/pairing/claim", json={"token": token})
-    assert claim.status_code == 400
 
 
 def test_previous_session_search(client):

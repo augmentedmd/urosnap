@@ -9,7 +9,7 @@ class PrivateNetworkAccessMiddleware(BaseHTTPMiddleware):
     """Allow Cloudflare-hosted UI (public HTTPS) to call the local OpenSnap service.
 
     Chrome/Edge send Access-Control-Request-Private-Network on preflight when a
-    public site talks to localhost/LAN. Without Access-Control-Allow-Private-Network
+    public site talks to localhost. Without Access-Control-Allow-Private-Network
     the browser reports the local recording service as unreachable.
     """
 

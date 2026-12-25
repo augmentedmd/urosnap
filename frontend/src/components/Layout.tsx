@@ -109,7 +109,7 @@ function QuitButton() {
     <div className="space-y-2">
       {state === 'confirm' ? (
         <div className="space-y-2 rounded-lg bg-white/10 p-3 text-sm">
-          <div>Quit OpenSnap? The camera and phone remote will stop.</div>
+          <div>Quit OpenSnap? The camera will stop.</div>
           <div className="flex gap-2">
             <button
               type="button"

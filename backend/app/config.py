@@ -35,9 +35,6 @@ class Settings(BaseSettings):
     default_capture_source: str = "synthetic"  # synthetic | file | camera
     sample_video_path: Path = backend_assets_dir() / "sample_video.mp4"
 
-    # Pairing
-    pairing_token_ttl_seconds: int = 900  # unused link expiry
-    pairing_session_ttl_seconds: int = 14400  # active remote window
     desktop_api_token: str = "local-desktop-dev-token"
 
     # Disk warnings (bytes free)

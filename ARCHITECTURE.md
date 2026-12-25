@@ -12,14 +12,11 @@ Local-first, browser-based urology video capture and procedure reporting system.
 │  ┌─────────────────────┐    ┌────────────────────────────┐  │
 │  │  Desktop Browser    │◄──►│  Local Recording Service   │  │
 │  │  (bundled React UI) │    │  FastAPI + OpenCV + SQLite │  │
-│  └─────────────────────┘    └─────────────┬──────────────┘  │
-└───────────────────────────────────────────┼─────────────────┘
-                                            │ optional LAN
-┌─────────────────────┐                     │
-│  iPhone Safari      │◄────────────────────┘
-│  Remote Control     │  start / stop / snapshot only
-└─────────────────────┘
+│  └─────────────────────┘    └────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────┘
 ```
+
+The recording service binds **127.0.0.1:8000**. The desktop browser, and the optional Cloudflare UI shell on the same PC, talk to that loopback address.
 
 Optional: Cloudflare may still host a **UI shell only** for demos (bookmarkable Workers URL + Windows package download redirect); clinical use should prefer the EXE. Both coexist — Cloudflare never proxies `/api/*` or stores PHI. After one-time EXE install, the Cloudflare UI can optionally deep-link via `opensnap://start`. See [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md) and [docs/WINDOWS_EXE.md](docs/WINDOWS_EXE.md).
 
@@ -31,10 +28,9 @@ Optional: Cloudflare may still host a **UI shell only** for demos (bookmarkable 
    - Recording writer (timestamp-aware, H.264 MP4 finalization)
    - Snapshot scheduler (monotonic interval + manual capture)
 3. Recording state lives in the Python service, independent of browser connections.
-4. QR pairing issues a short-lived cryptographically secure token scoped to recording-control APIs only.
-5. The iPhone remote sends start/stop/snapshot commands and receives non-identifying status.
-6. After recording, the gallery loads snapshot metadata + thumbnails from local storage.
-7. ReportLab generates a versioned PDF (letterhead, demographics, procedure details, Notes, selected photos).
+4. Start, stop, and snapshot commands come from the desktop UI on this PC.
+5. After recording, the gallery loads snapshot metadata + thumbnails from local storage.
+6. ReportLab generates a versioned PDF (letterhead, demographics, procedure details, Notes, selected photos).
 
 ## Storage layout
 
@@ -56,14 +52,12 @@ Session directory names never include patient names or MRNs.
 
 | Boundary | Rule |
 |---|---|
-| Desktop API | Localhost-oriented; session auth for clinical data |
-| Mobile API | Pairing-token scoped to recording start/stop/snapshot/status only |
-| Mobile payload | No PHI, no media, no notes, no reports |
+| Desktop API | Bound to 127.0.0.1; session auth for clinical data |
 | Storage | Local filesystem only; no cloud |
-| Network | No public internet exposure; mobile over approved LAN HTTPS |
+| Network | No LAN listener; no public internet exposure |
 | Logs | No patient identifiers in application logs |
 
-**Prototype note:** Pairing uses secure tokens and scoped permissions. Clinical deployment requires institutional authentication, certificate management, Windows ACL hardening, and compliance review. This prototype does **not** claim HIPAA compliance or production readiness.
+**Prototype note:** Clinical deployment requires institutional authentication, Windows ACL hardening, and compliance review. This prototype does **not** claim HIPAA compliance or production readiness.
 
 ## Video pipeline
 
@@ -96,8 +90,8 @@ There are **no** Findings, Impression, Plan, Technique, Indication, Anesthesia, 
 
 | Area | Prototype | Production (institutional) |
 |---|---|---|
-| Auth | Local workstation assumption + pairing tokens | Institutional SSO / workstation lock |
-| TLS | Optional self-signed for LAN | Institution-approved certs |
+| Auth | Local workstation assumption | Institutional SSO / workstation lock |
+| Bind | Loopback (`127.0.0.1`) | Same, plus institution network policy |
 | Storage encryption | Documented; OS-level recommended | BitLocker / approved encryption |
 | Hardware | Simulated + UVC webcam | Validated HDMI capture path |
 | Compliance | Technical safeguards only | Full security/compliance review |

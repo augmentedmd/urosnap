@@ -27,7 +27,6 @@ SETTING_KEYS = [
     "preferred_physician",
     "preferred_procedure_type",
     "preferred_capture_device_id",
-    "pairing_token_ttl_seconds",
     "storage_path",
 ]
 
@@ -96,9 +95,6 @@ def get_all_settings(db: Session) -> SettingsOut:
         preferred_procedure_type=title_case(str(stored.get("preferred_procedure_type", "") or "")),
         preferred_capture_device_id=str(stored.get("preferred_capture_device_id", "")),
         storage_path=str(get_sessions_dir(db)),
-        pairing_token_ttl_seconds=int(
-            stored.get("pairing_token_ttl_seconds", settings.pairing_token_ttl_seconds)
-        ),
         data=stored,
     )
 

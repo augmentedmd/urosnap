@@ -45,7 +45,6 @@ async def ws_session_status(websocket: WebSocket) -> None:
                         "data": {
                             "session_public_id": metrics.get("session_public_id"),
                             "state": metrics.get("state"),
-                            "remote_connected": metrics.get("remote_connected"),
                             "snapshot_count": metrics.get("snapshot_count"),
                         },
                     },

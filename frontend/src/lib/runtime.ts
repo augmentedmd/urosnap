@@ -7,7 +7,6 @@
  */
 
 const STORAGE_SERVICE = 'opensnap_service_url'
-const STORAGE_UI = 'opensnap_ui_base_url'
 
 function normalizeBase(url: string): string {
   return url.trim().replace(/\/+$/, '')
@@ -41,26 +40,14 @@ export function isRemoteUiShell(): boolean {
 
 /**
  * True when this page was loaded from the recording service on this PC, so the API
- * is always same-origin. A saved service URL (e.g. a LAN IP from a QR link opened
- * on this PC) must not redirect it.
+ * is always same-origin.
  */
 function isServedByLocalService(): boolean {
-  return isLoopbackHost(window.location.hostname) && !isRemoteRoute()
-}
-
-function isRemoteRoute(): boolean {
-  return window.location.pathname.startsWith('/remote/')
+  return isLoopbackHost(window.location.hostname)
 }
 
 export function getStoredServiceUrl(): string {
   if (typeof window === 'undefined') return ''
-  const fromQuery = new URLSearchParams(window.location.search).get('service')
-  if (fromQuery) {
-    const normalized = normalizeBase(fromQuery)
-    // Only the phone remote link carries ?service=; don't let it repoint the desktop UI.
-    if (!isRemoteRoute()) window.localStorage.setItem(STORAGE_SERVICE, normalized)
-    return normalized
-  }
   return window.localStorage.getItem(STORAGE_SERVICE) || ''
 }
 
@@ -71,20 +58,6 @@ export function setStoredServiceUrl(url: string): void {
     return
   }
   window.localStorage.setItem(STORAGE_SERVICE, normalized)
-}
-
-export function getStoredUiBaseUrl(): string {
-  if (typeof window === 'undefined') return ''
-  return window.localStorage.getItem(STORAGE_UI) || ''
-}
-
-export function setStoredUiBaseUrl(url: string): void {
-  const normalized = normalizeBase(url)
-  if (!normalized) {
-    window.localStorage.removeItem(STORAGE_UI)
-    return
-  }
-  window.localStorage.setItem(STORAGE_UI, normalized)
 }
 
 /**
@@ -113,23 +86,4 @@ export function serviceUrl(path: string): string {
     return base ? `${base}/${path}` : `/${path}`
   }
   return `${base}${path}`
-}
-
-/** Optional Cloudflare (or other) public UI origin used when building QR links. */
-export function getUiBaseUrl(): string {
-  const stored = getStoredUiBaseUrl()
-  if (stored) return stored
-  const env = import.meta.env.VITE_PUBLIC_UI_BASE_URL as string | undefined
-  if (env) return normalizeBase(env)
-  if (typeof window !== 'undefined') return window.location.origin
-  return ''
-}
-
-export function buildRemotePairingUrl(token: string, serviceBase: string, uiBase?: string): string {
-  const ui = normalizeBase(uiBase || getUiBaseUrl())
-  const service = normalizeBase(serviceBase || getServiceBaseUrl() || 'http://127.0.0.1:8000')
-  const url = new URL(`${ui}/remote/${token}`)
-  // Phone must call the LAN/local service directly — never Cloudflare — for commands.
-  url.searchParams.set('service', service)
-  return url.toString()
 }

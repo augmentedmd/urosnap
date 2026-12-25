@@ -4,13 +4,7 @@ import { Download, FolderOpen, Play } from 'lucide-react'
 import { api, type Settings as SettingsType, type StorageBrowse } from '@/lib/api'
 import { WINDOWS_PACKAGE_LABEL, getWindowsPackageDownloadUrl } from '@/lib/download'
 import { launchOpenSnapProtocol } from '@/lib/protocol'
-import {
-  getServiceBaseUrl,
-  getUiBaseUrl,
-  isRemoteUiShell,
-  setStoredServiceUrl,
-  setStoredUiBaseUrl,
-} from '@/lib/runtime'
+import { getServiceBaseUrl, isRemoteUiShell, setStoredServiceUrl } from '@/lib/runtime'
 import { titleCase } from '@/lib/titleCase'
 import { Button, Card, Field, Input, PageHeader, Select } from '@/components/ui'
 
@@ -28,7 +22,6 @@ const empty: SettingsType = {
   preferred_procedure_type: '',
   preferred_capture_device_id: '',
   storage_path: '',
-  pairing_token_ttl_seconds: 900,
 }
 
 export function SettingsPage() {
@@ -38,7 +31,6 @@ export function SettingsPage() {
   const procedures = useQuery({ queryKey: ['procedures'], queryFn: api.procedureTypes })
   const [form, setForm] = useState<SettingsType>(empty)
   const [serviceUrlInput, setServiceUrlInput] = useState('')
-  const [uiBaseInput, setUiBaseInput] = useState('')
   const [probeMessage, setProbeMessage] = useState<string | null>(null)
   const [probeOk, setProbeOk] = useState<boolean | null>(null)
   const [browserOpen, setBrowserOpen] = useState(false)
@@ -68,7 +60,6 @@ export function SettingsPage() {
 
   useEffect(() => {
     setServiceUrlInput(getServiceBaseUrl())
-    setUiBaseInput(getUiBaseUrl())
   }, [])
 
   const save = useMutation({
@@ -120,22 +111,12 @@ export function SettingsPage() {
           ) : null}
           <Field
             label="Local recording service URL"
-            hint="Used by this browser for all API and media calls. Example: http://127.0.0.1:8000 (OpenSnap.exe) or http://192.168.1.20:8000"
+            hint="Used by this browser for all API and media calls. Example: http://127.0.0.1:8000 (OpenSnap.exe)"
           >
             <Input
               value={serviceUrlInput}
               placeholder="http://127.0.0.1:8000"
               onChange={(e) => setServiceUrlInput(e.target.value)}
-            />
-          </Field>
-          <Field
-            label="Public UI base URL (optional)"
-            hint="Cloudflare Worker/Pages origin used inside iPhone QR links. Remote commands still go to the local service."
-          >
-            <Input
-              value={uiBaseInput}
-              placeholder="https://opensnap.example.workers.dev"
-              onChange={(e) => setUiBaseInput(e.target.value)}
             />
           </Field>
           {probeMessage ? (
@@ -175,7 +156,6 @@ export function SettingsPage() {
               variant="secondary"
               onClick={() => {
                 setStoredServiceUrl(serviceUrlInput)
-                setStoredUiBaseUrl(uiBaseInput)
                 qc.invalidateQueries()
                 window.location.reload()
               }}
@@ -294,7 +274,7 @@ export function SettingsPage() {
         </Card>
 
         <Card className="space-y-4 p-5">
-          <h2 className="text-lg font-semibold">Local storage & mobile</h2>
+          <h2 className="text-lg font-semibold">Local storage</h2>
           <Field
             label="Save sessions to folder"
             hint="Browse folders on the Windows recording PC. Session video, snapshots, and PDFs are stored here."
@@ -385,15 +365,6 @@ export function SettingsPage() {
               </ul>
             </div>
           ) : null}
-          <Field label="QR pairing token TTL (seconds)">
-            <Input
-              type="number"
-              value={form.pairing_token_ttl_seconds}
-              onChange={(e) =>
-                setForm({ ...form, pairing_token_ttl_seconds: Number(e.target.value) })
-              }
-            />
-          </Field>
         </Card>
 
         <div className="flex justify-end gap-3">

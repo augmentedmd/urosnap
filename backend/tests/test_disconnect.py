@@ -4,11 +4,11 @@ import time
 from datetime import date
 
 
-def test_recording_continues_after_pairing_revoke(client):
+def test_recording_continues_without_ui_polling(client):
     payload = {
         "patient": {
             "first_name": "Pat",
-            "last_name": "Remote",
+            "last_name": "Local",
             "date_of_birth": "1988-03-03",
             "medical_record_number": "TEST-DISC-1",
         },
@@ -24,23 +24,15 @@ def test_recording_continues_after_pairing_revoke(client):
         "images_per_page": 4,
     }
     sid = client.post("/api/sessions", json=payload).json()["public_id"]
-    token = client.post(f"/api/sessions/{sid}/pairing").json()["token"]
-    access = client.post("/api/pairing/claim", json={"token": token, "controller_id": "phone"}).json()[
-        "access_token"
-    ]
-    start = client.post(
-        "/api/remote/command",
-        headers={"Authorization": f"Bearer {access}"},
-        json={"command_id": "cmd_disc_start", "action": "start"},
-    )
-    assert start.json()["success"] is True
+    start = client.post(f"/api/sessions/{sid}/recording/start")
+    assert start.status_code == 200
+    assert start.json()["state"] == "recording"
 
-    # Phone disconnect / revoke must not stop recording
-    revoke = client.post(f"/api/pairing/revoke?session_id={sid}")
-    assert revoke.status_code == 200
+    # Recording lives in the local service; a closed browser tab must not stop it.
     time.sleep(1.2)
     status = client.get(f"/api/sessions/{sid}/recording/status").json()
     assert status["state"] == "recording"
+    assert "remote_connected" not in status
 
     stop = client.post(f"/api/sessions/{sid}/recording/stop")
     assert stop.status_code == 200

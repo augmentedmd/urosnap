@@ -114,7 +114,6 @@ def _recording_status(session: Optional[ProcedureSession] = None) -> RecordingSt
         capture=capture,
         warning=metrics.get("warning"),
         error=metrics.get("error"),
-        remote_connected=bool(metrics.get("remote_connected")),
     )
 
 

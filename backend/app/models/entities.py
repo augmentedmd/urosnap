@@ -107,7 +107,6 @@ class ProcedureSession(Base):
     recordings: Mapped[list[Recording]] = relationship(back_populates="session", cascade="all, delete-orphan")
     snapshots: Mapped[list[Snapshot]] = relationship(back_populates="session", cascade="all, delete-orphan")
     reports: Mapped[list[Report]] = relationship(back_populates="session", cascade="all, delete-orphan")
-    pairings: Mapped[list[PairingSession]] = relationship(back_populates="session", cascade="all, delete-orphan")
 
     @property
     def display_procedure_name(self) -> str:
@@ -171,24 +170,6 @@ class Report(Base):
     session: Mapped[ProcedureSession] = relationship(back_populates="reports")
 
     __table_args__ = (UniqueConstraint("session_id", "version", name="uq_report_version"),)
-
-
-class PairingSession(Base):
-    __tablename__ = "pairing_sessions"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    procedure_session_id: Mapped[int] = mapped_column(
-        ForeignKey("procedure_sessions.id"), nullable=False
-    )
-    token_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
-    controller_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    last_command_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-
-    session: Mapped[ProcedureSession] = relationship(back_populates="pairings")
 
 
 class AppSetting(Base):

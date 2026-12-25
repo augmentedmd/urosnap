@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { QRCodeSVG } from 'qrcode.react'
 import { Camera, Images, RefreshCw, Square, Circle } from 'lucide-react'
 import { api } from '@/lib/api'
 import { titleCase } from '@/lib/titleCase'
@@ -9,7 +8,7 @@ import { formatDuration } from '@/lib/utils'
 import { LivePreview } from '@/components/LivePreview'
 import { PatientDemographicsEditor } from '@/components/PatientDemographicsEditor'
 import { ProcedureTypeEditor } from '@/components/ProcedureTypeEditor'
-import { Badge, Button, Card, PageHeader, Select, StatusDot } from '@/components/ui'
+import { Badge, Button, Card, PageHeader, Select } from '@/components/ui'
 
 const INTERVALS = [1, 2, 3, 5, 10, 15, 30, 60]
 
@@ -26,12 +25,6 @@ export function Recording() {
     queryFn: () => api.recordingStatus(sessionId),
     enabled: !!sessionId,
     refetchInterval: 500,
-  })
-  const pairing = useQuery({
-    queryKey: ['pairing', sessionId],
-    queryFn: () => api.createPairing(sessionId),
-    enabled: !!sessionId,
-    staleTime: 60_000,
   })
 
   const [interval, setIntervalSec] = useState(3)
@@ -60,10 +53,6 @@ export function Recording() {
   const updateInterval = useMutation({
     mutationFn: (value: number) =>
       api.updateSession(sessionId, { snapshot_interval_sec: value }),
-  })
-  const revoke = useMutation({
-    mutationFn: () => api.revokePairing(sessionId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['pairing', sessionId] }),
   })
   const retryCamera = useMutation({
     mutationFn: () => api.reconnectCapture(),
@@ -184,9 +173,6 @@ export function Recording() {
               <Badge tone={s?.capture.connected ? 'ok' : 'warn'}>
                 Capture {s?.capture.connected ? 'OK' : 'Down'}
               </Badge>
-              <Badge tone={s?.remote_connected ? 'ok' : 'neutral'}>
-                Remote {s?.remote_connected ? 'connected' : 'waiting'}
-              </Badge>
             </div>
             <dl className="grid grid-cols-2 gap-3 text-sm">
               <div>
@@ -255,38 +241,6 @@ export function Recording() {
                 Can be changed during recording without interrupting video.
               </p>
             </div>
-          </Card>
-
-          <Card className="p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-lg font-semibold">iPhone remote</h2>
-              <Button variant="outline" size="sm" onClick={() => revoke.mutate()}>
-                Revoke
-              </Button>
-            </div>
-            <StatusDot active={!!s?.remote_connected} label="Remote controller" />
-            <div className="mt-4 flex justify-center rounded-xl bg-white p-4">
-              {pairing.data ? (
-                <QRCodeSVG value={pairing.data.qr_payload} size={180} />
-              ) : (
-                <div className="flex h-[180px] w-[180px] items-center justify-center text-sm text-[var(--color-muted)]">
-                  Generating QR…
-                </div>
-              )}
-            </div>
-            <p className="mt-3 break-all text-xs text-[var(--color-muted)]">
-              {pairing.data?.pairing_url}
-            </p>
-            {pairing.data?.pairing_url?.includes('127.0.0.1') ? (
-              <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                This PC has no network address the phone can reach. Connect the PC to Wi-Fi or
-                Ethernet, then press Revoke to make a new code.
-              </p>
-            ) : null}
-            <p className="mt-2 text-xs text-[var(--color-muted)]">
-              QR contains a temporary pairing token only — no patient identifiers.
-              Scan from a phone on the same approved local network.
-            </p>
           </Card>
         </div>
       </div>

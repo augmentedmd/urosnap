@@ -164,7 +164,6 @@ class RecordingStatus(BaseModel):
     capture: CaptureStatus
     warning: Optional[str] = None
     error: Optional[str] = None
-    remote_connected: bool = False
 
 
 class SnapshotOut(BaseModel):
@@ -213,44 +212,6 @@ class ReportOut(BaseModel):
     preview_url: str
 
 
-class PairingCreateRequest(BaseModel):
-    """Optional UI/service bases when the SPA is hosted separately (e.g. Cloudflare)."""
-
-    ui_base_url: Optional[str] = None
-    service_base_url: Optional[str] = None
-
-
-class PairingCreateOut(BaseModel):
-    pairing_url: str
-    token: str
-    expires_at: datetime
-    qr_payload: str
-
-
-class PairingClaim(BaseModel):
-    token: str
-    controller_id: Optional[str] = None
-
-
-class PairingClaimOut(BaseModel):
-    access_token: str
-    session_public_id: str
-    expires_at: datetime
-
-
-class RemoteCommand(BaseModel):
-    command_id: str = Field(min_length=8, max_length=64)
-    action: str  # start | stop | snapshot
-
-
-class RemoteCommandResult(BaseModel):
-    command_id: str
-    action: str
-    success: bool
-    message: str
-    status: RecordingStatus
-
-
 class ProcedureTypeOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -290,7 +251,6 @@ class SettingsOut(BaseModel):
     preferred_procedure_type: str = ""
     preferred_capture_device_id: str = ""
     storage_path: str
-    pairing_token_ttl_seconds: int
     data: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -307,7 +267,6 @@ class SettingsUpdate(BaseModel):
     preferred_physician: Optional[str] = None
     preferred_procedure_type: Optional[str] = None
     preferred_capture_device_id: Optional[str] = None
-    pairing_token_ttl_seconds: Optional[int] = None
     storage_path: Optional[str] = None
 
 

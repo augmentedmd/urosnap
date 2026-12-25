@@ -330,9 +330,9 @@ def run(host: str | None = None, port: int | None = None, open_browser: bool = T
 
     settings = get_settings()
     _redirect_output_if_windowed(settings.data_dir / "logs")
-    # Listen on the LAN so the iPhone remote can connect. LanRemoteOnlyMiddleware
-    # limits other devices to the PHI-free remote endpoints.
-    host = host or "0.0.0.0"
+    # Loopback only: the UI and Cloudflare shell talk to this PC; nothing else
+    # on the clinic LAN needs the recording service.
+    host = host or "127.0.0.1"
     port = int(port or settings.port or 8000)
     url = f"http://127.0.0.1:{port}"
 
@@ -411,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
     remaining, protocol_url = extract_protocol_argv(raw)
 
     parser = argparse.ArgumentParser(description="OpenSnap desktop recording service")
-    parser.add_argument("--host", default=None, help="Bind address (default 0.0.0.0 / LAN)")
+    parser.add_argument("--host", default=None, help="Bind address (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Port (default 8000)")
     parser.add_argument(
         "--no-browser",
@@ -419,19 +419,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Do not open the default browser automatically",
     )
     parser.add_argument(
-        "--local-only",
-        action="store_true",
-        help="Bind 127.0.0.1 only (disables the iPhone remote)",
-    )
-    parser.add_argument(
         "--register-protocol",
         action="store_true",
         help="Register opensnap:// in HKCU for this EXE and exit (no service start)",
-    )
-    parser.add_argument(
-        "--lan",
-        action="store_true",
-        help="Bind 0.0.0.0 so clinic LAN devices can reach the service (default)",
     )
     args = parser.parse_args(remaining)
 
@@ -467,11 +457,8 @@ def main(argv: list[str] | None = None) -> int:
     # Keep protocol registration fresh whenever the EXE runs (path may move after re-extract).
     _maybe_register_protocol()
 
-    host = "127.0.0.1" if args.local_only else args.host
-    if args.lan and host is None:
-        host = "0.0.0.0"
     try:
-        run(host=host, port=args.port, open_browser=open_browser)
+        run(host=args.host, port=args.port, open_browser=open_browser)
     except KeyboardInterrupt:
         _cleanup_runtime("keyboard-interrupt")
         return 0

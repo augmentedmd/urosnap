@@ -18,21 +18,11 @@
 - [ ] Audit log reviewed for administrative and recording actions
 - [ ] Retention / deletion policy approved before enabling purge tooling
 
-## Mobile remote
-
-- [ ] HTTPS only on approved clinic network
-- [ ] Pairing tokens short-lived and cryptographically random
-- [ ] One active remote controller per session; revocation tested
-- [ ] Replay protection verified (duplicate command IDs ignored)
-- [ ] Confirmed mobile UI never receives PHI, photos, video, notes, or PDFs
-- [ ] Recording continues when the phone disconnects
-
 ## Network
 
-- [ ] Service not reachable from public internet
-- [ ] Firewall scoped to clinic LAN/VLAN
-- [ ] Certificate trust chain validated on physician iPhones
-- [ ] Localhost desktop path documented separately from LAN remote path
+- [ ] Recording service binds `127.0.0.1` only
+- [ ] Service not reachable from the clinic LAN or the public internet
+- [ ] Cloudflare UI, when used, talks to the local service on the same PC (`http://127.0.0.1:8000`)
 
 ## Hardware validation
 
