@@ -1,7 +1,6 @@
 from app.models.entities import (
     AppSetting,
     AuditLog,
-    PairingSession,
     Patient,
     ProcedureSession,
     ProcedureType,
@@ -17,7 +16,6 @@ __all__ = [
     "Snapshot",
     "Report",
     "ProcedureType",
-    "PairingSession",
     "AppSetting",
     "AuditLog",
 ]

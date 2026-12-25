@@ -1,4 +1,4 @@
-import { getServiceBaseUrl, getUiBaseUrl, serviceUrl } from '@/lib/runtime'
+import { serviceUrl } from '@/lib/runtime'
 
 export type Patient = {
   id?: number
@@ -81,7 +81,6 @@ export type RecordingStatus = {
   capture: CaptureStatus
   warning?: string | null
   error?: string | null
-  remote_connected: boolean
 }
 
 export type Snapshot = {
@@ -137,14 +136,6 @@ export type Settings = {
   preferred_procedure_type: string
   preferred_capture_device_id: string
   storage_path: string
-  pairing_token_ttl_seconds: number
-}
-
-export type PairingCreate = {
-  pairing_url: string
-  token: string
-  expires_at: string
-  qr_payload: string
 }
 
 function absolutizeMedia(path: string): string {
@@ -262,38 +253,4 @@ export const api = {
     ),
   reports: (id: string) =>
     request<Report[]>(`/api/sessions/${id}/reports`).then((rows) => rows.map(mapReport)),
-  createPairing: (id: string) =>
-    request<PairingCreate>(`/api/sessions/${id}/pairing`, {
-      method: 'POST',
-      body: JSON.stringify({
-        // UI may be on Cloudflare; service stays on the workstation / LAN.
-        ui_base_url: getUiBaseUrl(),
-        service_base_url: getServiceBaseUrl() || undefined,
-      }),
-    }),
-  revokePairing: (id: string) =>
-    request<{ revoked: number }>(`/api/pairing/revoke?session_id=${encodeURIComponent(id)}`, {
-      method: 'POST',
-    }),
-  claimPairing: (token: string, controller_id?: string) =>
-    request<{ access_token: string; session_public_id: string; expires_at: string }>(
-      '/api/pairing/claim',
-      { method: 'POST', body: JSON.stringify({ token, controller_id }) },
-    ),
-  remoteStatus: (accessToken: string) =>
-    request<RecordingStatus>('/api/remote/status', {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }),
-  remoteCommand: (accessToken: string, action: string, command_id: string) =>
-    request<{
-      command_id: string
-      action: string
-      success: boolean
-      message: string
-      status: RecordingStatus
-    }>('/api/remote/command', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ action, command_id }),
-    }),
 }

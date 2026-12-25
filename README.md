@@ -8,13 +8,12 @@ Local-first, browser-based urology video capture and procedure reporting system.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
-Three components:
+Two components:
 
-1. **Local Recording Service** (Python / FastAPI) — video acquisition, recording, snapshots, storage, PDFs, pairing
-2. **Desktop Browser App** (React) — session setup, live preview, gallery, reports, settings
-3. **iPhone Remote** (mobile web) — start/stop recording and snapshots only (no PHI)
+1. **Local Recording Service** (Python / FastAPI) — video acquisition, recording, snapshots, storage, and PDFs
+2. **Desktop Browser App** (React) — session setup, live preview, recording controls, gallery, reports, settings
 
-All clinical data stays on the Windows recording computer. No cloud services are required for normal operation.
+All clinical data stays on the Windows recording computer. The local service listens on **127.0.0.1** only. No cloud services are required for normal operation.
 
 ### Optional Cloudflare UI shell (coexists with the EXE)
 
@@ -79,8 +78,8 @@ pytest -q
 
 ## Physician workflow
 
-1. **Desktop — before procedure:** New Session → patient info → procedure → frame rate → snapshot interval → Create → QR code
-2. **iPhone — during procedure:** Scan QR → Start Recording → Take Snapshot as needed → Stop Recording
+1. **Desktop — before procedure:** New Session → patient info → procedure → frame rate → snapshot interval → Create
+2. **Desktop — during procedure:** Start Recording → Take Snapshot as needed → Stop Recording
 3. **Desktop — after procedure:** Gallery → select/reorder photos → Notes → images per page → Preview PDF → Generate
 
 ## Where files are stored
@@ -111,17 +110,6 @@ Directories use internal session IDs — never patient names or MRNs.
 
 The endoscopy tower’s primary clinical monitor is unaffected — this system only reads the HDMI tap via the USB adapter.
 
-## iPhone pairing
-
-1. Create a session on the desktop.
-2. Scan the QR code shown on the Active Recording screen.
-3. The phone opens a control page over the local network (HTTPS in deployment).
-4. The phone can start/stop recording and take snapshots.
-5. Recording continues if the phone disconnects.
-6. Pairing can be revoked from the desktop.
-
-The QR token does **not** grant access to patient data, photos, video, or PDFs.
-
 ## Report structure
 
 Every PDF contains only:
@@ -146,8 +134,6 @@ See [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md) and [docs/SECURITY_CHECKL
 - [x] Procedure types + custom names
 - [x] Continuous recording with configurable FPS
 - [x] Automatic + manual snapshots; interval changeable during recording
-- [x] QR pairing + iPhone remote (control only)
-- [x] Recording continues if phone disconnects
 - [x] Image gallery with select/reorder
 - [x] Single Notes field; PDF with letterhead, demographics, procedure, notes, photos
 - [x] 1–20 photos per page

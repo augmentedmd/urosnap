@@ -8,7 +8,6 @@ import { Gallery } from '@/pages/Gallery'
 import { ReportPage } from '@/pages/Report'
 import { Sessions } from '@/pages/Sessions'
 import { SettingsPage } from '@/pages/Settings'
-import { Remote } from '@/pages/Remote'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -24,7 +23,6 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <Routes>
-          <Route path="/remote/:token" element={<Remote />} />
           <Route element={<Layout />}>
             <Route path="/" element={<Dashboard />} />
             <Route path="/sessions/new" element={<NewSession />} />

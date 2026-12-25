@@ -9,9 +9,8 @@ OpenSnap can publish its **browser UI** to Cloudflare Workers Static Assets whil
 | Runs on Cloudflare | Stays on the local Windows service |
 | --- | --- |
 | Static React SPA (HTML/JS/CSS/fonts) | Video acquisition & recording |
-| Optional remote-control page shell | Automatic / manual snapshots |
-| `/opensnap.json` capability metadata | Patient demographics & Notes |
-| `/download/windows` → latest `OpenSnap-windows.zip` (binary only) | SQLite, session files, PDFs |
+| `/opensnap.json` capability metadata | Automatic / manual snapshots |
+| `/download/windows` → latest `OpenSnap-windows.zip` (binary only) | Patient demographics, Notes, SQLite, session files, PDFs |
 | Explicit rejection of `/api/*` (HTTP 501) | |
 
 **Cloudflare must never receive PHI, photos, video, or PDFs.** Do not put the recording service behind Cloudflare Tunnel for clinical traffic. Do not add D1/R2/KV bindings for patient data.
@@ -24,9 +23,9 @@ OpenSnap can publish its **browser UI** to Cloudflare Workers Static Assets whil
              │ loads SPA
              ▼
 ┌──────────────────────────┐     REST / JPEG / WS       ┌──────────────────────────┐
-│ Desktop / iPhone browser │ ─────────────────────────► │ Local OpenSnap service   │
+│ Desktop browser          │ ─────────────────────────► │ Local OpenSnap service   │
 │ (UI from Cloudflare)     │   http://127.0.0.1:8000    │ OpenSnap.exe or uvicorn  │
-│                          │   or http://LAN-IP:8000    │ all processing + storage │
+│                          │                            │ all processing + storage │
 └──────────────────────────┘                            └──────────────────────────┘
 ```
 
@@ -51,8 +50,7 @@ Use when you want a stable HTTPS bookmark for the SPA (and the Windows download)
 4. Confirm `http://127.0.0.1:8000/api/health` on that PC.
 5. When the browser prompts for **local network / private network** access for the Cloudflare site, choose **Allow**.
 6. In **Settings → Local processing connection**:
-   - **Local recording service URL** → `http://127.0.0.1:8000` (same PC) or `http://<workstation-lan-ip>:8000`
-   - **Public UI base URL** → the Cloudflare Worker URL (used inside iPhone QR links)
+   - **Local recording service URL** → `http://127.0.0.1:8000` (same PC)
 7. Click **Test connection**, then **Save connection**.
 
 `opensnap://` deep-link controls on the UI are **optional** after EXE install; download + double-click remains the primary clinic path.
@@ -102,27 +100,13 @@ The `cloudflare/` folder holds the Worker script; root `wrangler.jsonc` + `packa
 
 `wrangler deploy` from a laptop or agent needs Cloudflare login / API token. Day-to-day production deploys for this repo go through **Workers Builds** on push to `main` (no local token required once the GitHub ↔ Cloudflare connection is set).
 
-## iPhone remote with Cloudflare UI
-
-QR links look like:
-
-```
-https://<cloudflare-ui>/remote/<token>?service=http://<workstation-lan-ip>:8000
-```
-
-- The phone loads the remote **page shell** from Cloudflare.
-- Start / Stop / Snapshot commands go **directly** to the workstation LAN URL in `?service=`.
-- Pairing tokens are validated only by the local service.
-
-The phone and workstation must share an approved clinic LAN. Cloudflare is not a tunnel for recording commands. For EXE LAN binding, see [WINDOWS_EXE.md](WINDOWS_EXE.md) (`OpenSnap.exe --lan`).
-
 ## Fully offline mode (no Cloudflare required)
 
 Build the frontend and let the local service serve it (or use the EXE):
 
 ```bash
 cd frontend && npm run build
-cd ../backend && uvicorn app.main:app --host 0.0.0.0 --port 8000
+cd ../backend && uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open `http://localhost:8000`. Same processing path; UI is also local.
@@ -131,5 +115,5 @@ Open `http://localhost:8000`. Same processing path; UI is also local.
 
 - Treat the Cloudflare UI origin as untrusted for clinical data — it only delivers code/assets.
 - Prefer locking the Worker with Cloudflare Access if the UI URL should not be public.
-- Keep Windows firewall rules scoped so only the clinic LAN can reach the recording service.
+- The local service binds **127.0.0.1** only; do not expose port 8000 on the clinic LAN or the public internet.
 - See [SECURITY_CHECKLIST.md](SECURITY_CHECKLIST.md).

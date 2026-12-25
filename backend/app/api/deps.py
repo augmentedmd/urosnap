@@ -7,8 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.models.entities import PairingSession, ProcedureSession
-from app.services.pairing import PairingService
+from app.models.entities import ProcedureSession
 from app.services.sessions import SessionService, get_session_service
 
 
@@ -25,10 +24,6 @@ def require_desktop_auth(
 
 def get_sessions() -> SessionService:
     return get_session_service()
-
-
-def get_pairing() -> PairingService:
-    return PairingService()
 
 
 def load_session(
@@ -48,20 +43,3 @@ def load_session(
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
-
-
-def require_remote_pairing(
-    authorization: Optional[str] = Header(default=None),
-    x_pairing_token: Optional[str] = Header(default=None, alias="X-Pairing-Token"),
-    db: Session = Depends(get_db),
-    pairing: PairingService = Depends(get_pairing),
-) -> PairingSession:
-    token = x_pairing_token
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="Missing pairing token")
-    row = pairing.resolve_access_token(db, token)
-    if row is None:
-        raise HTTPException(status_code=401, detail="Invalid or expired pairing")
-    return row

@@ -30,9 +30,8 @@
 - Letterhead, demographics, procedure, Notes, photos
 - 1–20 images per page, preview, versioning
 
-### Phase 6 — iPhone Remote ✅
-- QR pairing, scoped tokens, mobile UI
-- Disconnection resilience
+### Phase 6 — iPhone Remote (removed)
+- QR pairing, scoped tokens, and the phone control UI are no longer part of OpenSnap
 
 ### Phase 7 — Reliability and Security ✅ (prototype level)
 - Recording recovery hooks, disk monitoring, audit logging, automated tests
@@ -47,6 +46,6 @@ See README § Acceptance Criteria. Features are marked complete only after autom
 
 ## Testing strategy
 
-- Unit tests for validation, pairing, PDF layout math, snapshot scheduling
+- Unit tests for validation, PDF layout math, snapshot scheduling, and loopback bind
 - Integration test: full simulated workflow (create → record → snap → gallery → notes → PDF → reopen)
 - Hardware-dependent features documented when unverifiable without capture devices

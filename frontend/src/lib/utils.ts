@@ -50,12 +50,3 @@ export function formatDate(value?: string | null): string {
   if (Number.isNaN(d.getTime())) return value
   return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`
 }
-
-export function uid(prefix = 'cmd'): string {
-  // crypto.randomUUID only exists in secure contexts; the phone remote is served
-  // over plain http on the LAN IP, where only getRandomValues is available.
-  const bytes = new Uint8Array(8)
-  crypto.getRandomValues(bytes)
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  return `${prefix}_${hex}`
-}

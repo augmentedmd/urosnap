@@ -30,7 +30,6 @@ describe('isLocalOnlyPath', () => {
       '/',
       '/settings',
       '/sessions/new',
-      '/remote/tok',
       '/opensnap.json',
       '/download/windows',
       '/documentation',
